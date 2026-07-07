@@ -1,7 +1,11 @@
 # mop stuff
 .mop.db
+migrated/
+bench/tmp/
 db.*
 *.db/
+*.db
+*.sqlite
 hidden.files
 hidden.log
 .DS_Store
