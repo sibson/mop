@@ -296,3 +296,17 @@ class TestDedup:
         import os
         assert os.path.exists(os.path.join(root, 'incoming/old disk/a/p.jpg'))
         assert os.path.exists(os.path.join(root, 'incoming/old disk/b/p.jpg'))
+
+    def test_limit_stops_after_n(self, tmp_path, runner):
+        root, db = self._indexed(tmp_path, runner, {
+            '2015/a.jpg': b'aaa', 'incoming/old disk/a.jpg': b'aaa',
+            '2015/b.jpg': b'bbb', 'incoming/old disk/b.jpg': b'bbb',
+        })
+        r = runner.invoke(local_cli,
+                          ['dedup', '--dbpath', db, '--root', root, '--apply', '--limit', '1'])
+        assert r.exit_code == 0
+        assert '1 confirmed' in r.output
+        import os
+        trashed = [os.path.exists(os.path.join(root, '.trash/incoming/old disk/a.jpg')),
+                   os.path.exists(os.path.join(root, '.trash/incoming/old disk/b.jpg'))]
+        assert sum(trashed) == 1  # stopped after exactly one
