@@ -314,6 +314,17 @@ class TestDedup:
         assert os.path.exists(os.path.join(root, 'NEW/Seagate Exp/a/p.jpg'))
         assert os.path.exists(os.path.join(root, 'NEW/Seagate Exp/b/p.jpg'))
 
+    def test_copy_in_trash_is_not_a_survivor(self, tmp_path, runner):
+        root, db = self._indexed(tmp_path, runner, {
+            '.trash/2015/p.jpg': b'dup',
+            'NEW/Seagate Exp/p.jpg': b'dup',
+        })
+        r = runner.invoke(local_cli, ['dedup', '--dbpath', db, '--root', root, '--apply'])
+        assert r.exit_code == 0
+        assert '0 confirmed' in r.output
+        import os
+        assert os.path.exists(os.path.join(root, 'NEW/Seagate Exp/p.jpg'))
+
     def test_limit_stops_after_n(self, tmp_path, runner):
         root, db = self._indexed(tmp_path, runner, {
             '2015/a.jpg': b'aaa', 'NEW/Seagate Exp/a.jpg': b'aaa',
