@@ -28,14 +28,22 @@ annotated where reality diverged.
 - 286 `.trash` files that duplicate a live file (same SHA1, same size on the
   host), 60 GB.
 - 105 zero-byte and `.DS_Store` files, then 91 `._*` and `.DS_Store` files.
+- 2,748 Google Takeout `.json` sidecars purged from `.trash`. Each was matched
+  to an archive file by `photoTakenTime` (the ingest renamed media to
+  `YYYY-MM-DD_HH-MM-SS`, so basenames don't match). A 40-file sample of the
+  matched archive files all had EXIF dates, and the 9 whose sidecar had GPS
+  carried it. Matching is by capture time, not content.
 - Share went from 514 GB to 414 GB used.
 - Samba now vetoes `.DS_Store`, `._*` and `.Spotlight-V100` on `Memories`
   (treasurebox repo, `templates/smb-memories.conf`).
 
 **Still open**
 
-- `.trash` holds 4,298 unique files (1.7 GB) with no copy elsewhere. Decide
-  whether to keep or purge.
+- `.trash` holds 1,550 files (1.7 GB) with no copy elsewhere: 1,032 Takeout
+  sidecars whose capture time matches no archive file (205 carry GPS; the media
+  may never have been ingested), 514 JPGs and 3 MP4s. Locate the media for the
+  sidecars before purging them. `trashed.log` still lists purged paths; it
+  records moves in, not removals.
 - Which prefix is canonical for `NEW/` vs `NEW/new/` (Finding B).
 - The Seagate Exp macOS system folders (`.Trashes`, `.TemporaryItems`,
   `.DocumentRevisions-V100`) are unreadable without sudo, so temp files may hide
