@@ -42,7 +42,18 @@ annotated where reality diverged.
 - `.trash` holds 1,550 files (1.7 GB) with no copy elsewhere: 1,032 Takeout
   sidecars whose capture time matches no archive file (205 carry GPS; the media
   may never have been ingested), 514 JPGs and 3 MP4s. Locate the media for the
-  sidecars before purging them. `trashed.log` still lists purged paths; it
+  sidecars before purging them.
+  - 499 of the JPGs are `NEW/Olympus/20171128/` (E-PM2, clock unset). 494 have
+    a live counterpart of the same name whose pixel signature (`identify
+    -format %#`) matches; the trashed copy differs only by a hand-set EXIF date
+    `2017:06:12 12:12:00`. The other 5 (`P1011390`, `P1011453`, `P1011462`,
+    `P1011603`, `P1011605`) exist nowhere else and must be restored, not
+    purged. None of these photos is in the archive yet; the live set is still
+    waiting in `NEW/`. Checked 2026-12-19.
+- `local.py dedup` now ignores the trash dir. Before, a copy under `.trash/`
+  counted as a survivor, so `--apply` could trash the last live copy. A
+  `--prune-prefix NEW/` dry run on 2026-12-19 confirmed 4,823 files (10.14 GB)
+  in `NEW/Seagate Exp` and `NEW/USB Drive - eagle`; not yet applied. `trashed.log` still lists purged paths; it
   records moves in, not removals.
 - Which prefix is canonical for `NEW/` vs `NEW/new/` (Finding B).
 - The Seagate Exp macOS system folders (`.Trashes`, `.TemporaryItems`,
