@@ -47,9 +47,10 @@ annotated where reality diverged.
     a live counterpart of the same name whose pixel signature (`identify
     -format %#`) matches; the trashed copy differs only by a hand-set EXIF date
     `2017:06:12 12:12:00`. The other 5 (`P1011390`, `P1011453`, `P1011462`,
-    `P1011603`, `P1011605`) exist nowhere else and must be restored, not
-    purged. None of these photos is in the archive yet; the live set is still
-    waiting in `NEW/`. Checked 2026-12-19.
+    `P1011603`, `P1011605`) existed nowhere else. On 2026-12-19 the 5 were
+    moved back to `NEW/Olympus/20171128/` and the 494 purged, leaving `.trash`
+    at 1,051 files (39 MB). None of these photos is in the archive yet; all
+    499 are waiting in `NEW/`.
 - `local.py dedup` now ignores the trash dir. Before, a copy under `.trash/`
   counted as a survivor, so `--apply` could trash the last live copy. A
   `--prune-prefix NEW/` dry run on 2026-12-19 confirmed 4,823 files (10.14 GB)
