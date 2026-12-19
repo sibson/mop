@@ -1,5 +1,49 @@
 # Backblaze B2 Storage Cleanup Plan
 
+## Status (2026-12-18)
+
+Phases 1–3 are done; the rest of this document is the original plan and is
+annotated where reality diverged.
+
+**What was found**
+
+- `sibsonmemories` no longer exists. The account's buckets are
+  `SibsonTimeMachine`, `Treasurebox-Memories`, `corebox-backups` and
+  `tbox-backups`. Finding E, Phase 2e and Phase 4b are moot.
+  `SibsonTimeMachine` is not covered by this plan and has not been inspected.
+- The live bucket is `Treasurebox-Memories` (80,758 objects, 418 GB). Every
+  object matches a local file by SHA1: there are no B2-only objects, so no
+  `hide` is needed.
+- `.trash/**` is in `ignores.backblaze` and the rclone cron uses
+  `--delete-excluded`, so anything trashed is removed from B2 on the next sync.
+  `.trash` is therefore the only recovery copy. Nothing purges it.
+- Local index ran on treasurebox (`~/mop-run`, a throwaway copy of this repo):
+  85,872 files in under an hour, versus ~13 h over CIFS. The B2 index still runs
+  from the laptop, since it needs the account key.
+
+**What was done (all by one-off `rm` over ssh, each list verified first)**
+
+- 4 aborted rsync partials of the wedding BluRay files (47 GB) and 5 more
+  rsync debris files, including the `.FullHighlights_HD.m2t.nQFZsB` copies.
+- 286 `.trash` files that duplicate a live file (same SHA1, same size on the
+  host), 60 GB.
+- 105 zero-byte and `.DS_Store` files, then 91 `._*` and `.DS_Store` files.
+- Share went from 514 GB to 414 GB used.
+- Samba now vetoes `.DS_Store`, `._*` and `.Spotlight-V100` on `Memories`
+  (treasurebox repo, `templates/smb-memories.conf`).
+
+**Still open**
+
+- `.trash` holds 4,298 unique files (1.7 GB) with no copy elsewhere. Decide
+  whether to keep or purge.
+- Which prefix is canonical for `NEW/` vs `NEW/new/` (Finding B).
+- The Seagate Exp macOS system folders (`.Trashes`, `.TemporaryItems`,
+  `.DocumentRevisions-V100`) are unreadable without sudo, so temp files may hide
+  there.
+- `/srv/media/usbdrives` holds 761 `._*` and 25 `.DS_Store` files; it is not a
+  samba share and is not covered by the veto.
+- Retention policy for `.trash` (Phase 6) is still undecided.
+
 ## 0. Approach
 
 **Cleanup operates on the local treasurebox filesystem, not directly on Backblaze B2.**
@@ -133,6 +177,8 @@ locally too.
 sync propagates.
 
 ### Finding E: `sibsonmemories` is a frozen legacy bucket — safe to prune, but only after a full coverage check
+
+**Superseded 2026-12-18:** the bucket no longer exists; see Status.
 
 **Evidence:** §1.3 — `sibsonmemories` was the sync target before a rename to
 `Treasurebox-Memories`; the old invocation is dead-commented in
