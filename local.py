@@ -209,6 +209,8 @@ def dedup(dbpath, root, prune_prefix, trash_dir, limit, apply):
         for uri, size in rows:
             p = os.path.abspath(uri[len('file://'):] if uri.startswith('file://') else uri)
             rel = os.path.relpath(p, root)
+            if rel == trash_dir or rel.startswith(trash_dir.rstrip('/') + '/'):
+                continue
             if not rel.startswith('..') and rel.startswith(prune_prefix):
                 removable.append((p, rel, size))
             else:
