@@ -79,6 +79,20 @@ def index(dbpath, skip_existing, path):
 # every move is appended to <trash-dir>/trashed.log.
 # ---------------------------------------------------------------------------
 
+def _norm_prefix(ctx, param, value):
+    if value is None:
+        return None
+    value = value.strip('/')
+    if not value:
+        raise click.BadParameter('must name a directory under ROOT')
+    return value + '/'
+
+
+def _under(rel, d):
+    d = d.strip('/')
+    return rel == d or rel.startswith(d + os.sep)
+
+
 def _resolve_under_root(root, raw, trash_dir, prune_prefix=None):
     """Map an input path to (abspath, rel-to-root), or (None, reason)."""
     src = raw[len('file://'):] if raw.startswith('file://') else raw
@@ -88,33 +102,29 @@ def _resolve_under_root(root, raw, trash_dir, prune_prefix=None):
     rel = os.path.relpath(src, root)
     if rel == '.' or rel.startswith('..') or os.path.isabs(rel):
         return None, 'outside-root'
-    if rel.split(os.sep)[0] == trash_dir:
+    if _under(rel, trash_dir):
         return None, 'already-trashed'
     if prune_prefix and not rel.startswith(prune_prefix):
         return None, 'outside-prefix'
     return src, rel
 
 
-def _trash_move(root, trash_dir, src, rel, log_lines):
+def _trash_move(root, trash_dir, src, rel):
     dst = os.path.join(root, trash_dir, rel)
+    if os.path.lexists(dst):
+        raise FileExistsError(f'already in trash: {dst}')
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     shutil.move(src, dst)
-    log_lines.append(f'{datetime.now().isoformat(timespec="seconds")}\t{rel}')
-
-
-def _flush_log(root, trash_dir, log_lines):
-    if not log_lines:
-        return
-    troot = os.path.join(root, trash_dir)
-    os.makedirs(troot, exist_ok=True)
-    with open(os.path.join(troot, 'trashed.log'), 'a') as fh:
-        fh.write('\n'.join(log_lines) + '\n')
+    with open(os.path.join(root, trash_dir, 'trashed.log'), 'a') as fh:
+        fh.write(f'{datetime.now().isoformat(timespec="seconds")}\t{rel}\n')
+        fh.flush()
+        os.fsync(fh.fileno())
 
 
 @cli.command()
 @click.option('--root', required=True,
               help='Base directory; only files under it may be trashed')
-@click.option('--prune-prefix', default=None,
+@click.option('--prune-prefix', default=None, callback=_norm_prefix,
               help='Only files under this (root-relative) prefix may be trashed -- '
                    'same guard dedup already applies, opt-in here since trash is '
                    'also used for one-off paths that are not prefix-shaped')
@@ -140,7 +150,6 @@ def trash(root, prune_prefix, trash_dir, dry_run, paths):
             items.append(p)
 
     moved = skipped = errored = 0
-    log_lines = []
     for raw in items:
         src, rel = _resolve_under_root(root, raw, trash_dir, prune_prefix)
         if src is None:
@@ -150,21 +159,21 @@ def trash(root, prune_prefix, trash_dir, dry_run, paths):
         if dry_run:
             click.echo(f'would trash: {rel}'); moved += 1; continue
         try:
-            _trash_move(root, trash_dir, src, rel, log_lines)
+            _trash_move(root, trash_dir, src, rel)
             moved += 1; click.echo(f'trashed: {rel}')
         except OSError as e:
             errored += 1; click.echo(f'ERROR {rel}: {e}', err=True)
 
-    _flush_log(root, trash_dir, log_lines)
     click.echo(f'{"dry-run: " if dry_run else ""}'
                f'{moved} trashed, {skipped} skipped, {errored} errored', err=True)
 
 
 @cli.command()
-@click.option('--dbpath', required=True, help='Index used to find candidate duplicate groups')
+@click.option('--dbpath', required=True, type=click.Path(exists=True, dir_okay=False),
+              help='Index used to find candidate duplicate groups')
 @click.option('--root', required=True,
               help='Mount root; resolves indexed paths and holds the trash dir')
-@click.option('--prune-prefix', default='NEW/Seagate Exp/',
+@click.option('--prune-prefix', default='NEW/Seagate Exp/', callback=_norm_prefix,
               help='Only files under this (root-relative) prefix are candidates for removal')
 @click.option('--trash-dir', default='.trash')
 @click.option('--limit', type=int, default=0,
@@ -182,7 +191,7 @@ def dedup(dbpath, root, prune_prefix, trash_dir, limit, apply):
     removed. Dry run unless --apply.
     """
     conn = store.connect(dbpath)
-    root = os.path.abspath(root)
+    root = os.path.realpath(root)
 
     hcache = {}
     def fresh(path):
@@ -199,22 +208,22 @@ def dedup(dbpath, root, prune_prefix, trash_dir, limit, apply):
 
     confirmed = mismatch = missing = nosurv = 0
     bytes_freed = 0
-    log_lines = []
     reached_limit = False
     for (sha,) in groups:
         if reached_limit:
             break
         rows = conn.execute('SELECT uri, size FROM files WHERE sha1 = ?', (sha,)).fetchall()
-        removable, survivors = [], []
+        removable, survivors = {}, {}
         for uri, size in rows:
-            p = os.path.abspath(uri[len('file://'):] if uri.startswith('file://') else uri)
+            p = os.path.realpath(uri[len('file://'):] if uri.startswith('file://') else uri)
             rel = os.path.relpath(p, root)
-            if rel == trash_dir or rel.startswith(trash_dir.rstrip('/') + '/'):
+            if rel.split(os.sep)[0] == '..' or _under(rel, trash_dir):
                 continue
-            if not rel.startswith('..') and rel.startswith(prune_prefix):
-                removable.append((p, rel, size))
-            else:
-                survivors.append(p)
+            if rel.startswith(prune_prefix):
+                removable[p] = (p, rel, size)
+            elif os.path.isfile(p):
+                survivors[p] = p
+        removable, survivors = list(removable.values()), list(survivors)
         if not removable or not survivors:
             continue
 
@@ -236,7 +245,7 @@ def dedup(dbpath, root, prune_prefix, trash_dir, limit, apply):
             bytes_freed += size or 0
             if apply:
                 try:
-                    _trash_move(root, trash_dir, rp, rrel, log_lines)
+                    _trash_move(root, trash_dir, rp, rrel)
                     click.echo(f'trashed: {rrel}')
                 except OSError as e:
                     click.echo(f'ERROR {rrel}: {e}', err=True)
@@ -246,7 +255,6 @@ def dedup(dbpath, root, prune_prefix, trash_dir, limit, apply):
                 reached_limit = True
                 break
 
-    _flush_log(root, trash_dir, log_lines)
     click.echo(f'{"" if apply else "dry-run: "}{confirmed} confirmed '
                f'({bytes_freed / 1024**3:.2f} GB), {mismatch} mismatch, '
                f'{missing} missing, {nosurv} groups without a live survivor', err=True)
