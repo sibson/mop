@@ -325,6 +325,127 @@ class TestDedup:
         import os
         assert os.path.exists(os.path.join(root, 'incoming/old disk/p.jpg'))
 
+    def test_symlink_is_not_a_survivor(self, tmp_path, runner):
+        import os
+        root = _tree(tmp_path, {'incoming/old disk/a.jpg': b'only-copy'})
+        os.makedirs(os.path.join(root, '2015'))
+        os.symlink(os.path.join(root, 'incoming/old disk/a.jpg'), os.path.join(root, '2015/a.jpg'))
+        db = str(tmp_path / 'idx.db')
+        assert runner.invoke(local_cli, ['index', '--dbpath', db, root]).exit_code == 0
+        r = runner.invoke(local_cli, ['dedup', '--dbpath', db, '--root', root, '--apply'])
+        assert r.exit_code == 0
+        assert '0 confirmed' in r.output
+        assert os.path.exists(os.path.join(root, 'incoming/old disk/a.jpg'))
+
+    def test_survivor_outside_root_does_not_count(self, tmp_path, runner):
+        import os
+        root = _tree(tmp_path, {'incoming/old disk/a.jpg': b'dup'})
+        other = tmp_path / 'elsewhere'
+        other.mkdir()
+        (other / 'a.jpg').write_bytes(b'dup')
+        db = str(tmp_path / 'idx.db')
+        assert runner.invoke(local_cli, ['index', '--dbpath', db, root]).exit_code == 0
+        assert runner.invoke(local_cli, ['index', '--dbpath', db, str(other)]).exit_code == 0
+        r = runner.invoke(local_cli, ['dedup', '--dbpath', db, '--root', root, '--apply'])
+        assert r.exit_code == 0
+        assert '0 confirmed' in r.output
+        assert os.path.exists(os.path.join(root, 'incoming/old disk/a.jpg'))
+
+    def test_existing_trash_entry_is_never_overwritten(self, tmp_path, runner):
+        import os
+        root, db = self._indexed(tmp_path, runner, {
+            '.trash/incoming/old disk/a.jpg': b'v1-only-copy',
+            '2016/a.jpg': b'v2',
+            'incoming/old disk/a.jpg': b'v2',
+        })
+        r = runner.invoke(local_cli, ['dedup', '--dbpath', db, '--root', root, '--apply'])
+        assert r.exit_code == 0
+        assert 'ERROR' in r.output
+        assert open(os.path.join(root, '.trash/incoming/old disk/a.jpg'), 'rb').read() == b'v1-only-copy'
+        assert os.path.exists(os.path.join(root, 'incoming/old disk/a.jpg'))
+
+    def test_log_written_per_move_survives_abort(self, tmp_path, runner, monkeypatch):
+        import os, shutil, local
+        root, db = self._indexed(tmp_path, runner, {
+            '2015/a': b'a', 'incoming/old disk/a': b'a',
+            '2015/b': b'b', 'incoming/old disk/b': b'b',
+        })
+        real, calls = shutil.move, []
+        def move(s, d):
+            calls.append(s)
+            if len(calls) == 2:
+                raise KeyboardInterrupt
+            return real(s, d)
+        monkeypatch.setattr(local.shutil, 'move', move)
+        runner.invoke(local_cli, ['dedup', '--dbpath', db, '--root', root, '--apply'])
+        log = open(os.path.join(root, '.trash/trashed.log')).read().splitlines()
+        assert len(log) == 1
+
+    def test_prefix_without_slash_does_not_match_sibling(self, tmp_path, runner):
+        import os
+        root, db = self._indexed(tmp_path, runner, {'NEWER/a': b'a', '2015/a': b'a'})
+        r = runner.invoke(local_cli, ['dedup', '--dbpath', db, '--root', root,
+                                      '--prune-prefix', 'incoming', '--apply'])
+        assert r.exit_code == 0
+        assert os.path.exists(os.path.join(root, 'NEWER/a'))
+
+    def test_empty_prefix_is_rejected(self, tmp_path, runner):
+        import os
+        root, db = self._indexed(tmp_path, runner, {'a/x': b'x', 'b/x': b'x'})
+        r = runner.invoke(local_cli, ['dedup', '--dbpath', db, '--root', root,
+                                      '--prune-prefix', '', '--apply'])
+        assert r.exit_code != 0
+        assert os.path.exists(os.path.join(root, 'a/x'))
+        assert os.path.exists(os.path.join(root, 'b/x'))
+
+    def test_missing_db_is_an_error(self, tmp_path, runner):
+        import os
+        root = _tree(tmp_path, {'a': b'a'})
+        r = runner.invoke(local_cli, ['dedup', '--dbpath', str(tmp_path / 'typo.db'),
+                                      '--root', root])
+        assert r.exit_code != 0
+        assert not os.path.exists(tmp_path / 'typo.db')
+
+    def test_prefix_dir_symlink_to_survivor_is_not_removable(self, tmp_path, runner):
+        import os
+        root = _tree(tmp_path, {'2015/a.jpg': b'only-copy'})
+        os.makedirs(os.path.join(root, 'incoming'))
+        os.symlink(os.path.join(root, '2015'), os.path.join(root, 'incoming/link'))
+        db = str(tmp_path / 'idx.db')
+        for p in (root, os.path.join(root, 'incoming/link')):
+            assert runner.invoke(local_cli, ['index', '--dbpath', db, p]).exit_code == 0
+        r = runner.invoke(local_cli, ['dedup', '--dbpath', db, '--root', root,
+                                      '--prune-prefix', 'incoming/', '--apply'])
+        assert r.exit_code == 0
+        assert '0 confirmed' in r.output
+        assert os.path.exists(os.path.join(root, '2015/a.jpg'))
+
+    def test_symlinked_root_still_dedups(self, tmp_path, runner):
+        import os
+        real = _tree(tmp_path, {'2015/a': b'x', 'incoming/a': b'x'})
+        link = str(tmp_path / 'link')
+        os.symlink(real, link)
+        db = str(tmp_path / 'idx.db')
+        assert runner.invoke(local_cli, ['index', '--dbpath', db, link]).exit_code == 0
+        r = runner.invoke(local_cli, ['dedup', '--dbpath', db, '--root', link,
+                                      '--prune-prefix', 'incoming/', '--apply'])
+        assert r.exit_code == 0
+        assert '1 confirmed' in r.output
+        assert os.path.exists(os.path.join(real, '.trash/incoming/a'))
+        assert os.path.exists(os.path.join(real, '2015/a'))
+
+    def test_nested_trash_dir_is_excluded(self, tmp_path, runner):
+        import os
+        root, db = self._indexed(tmp_path, runner, {
+            'bin/old/2015/p.jpg': b'dup',
+            'incoming/old disk/p.jpg': b'dup',
+        })
+        r = runner.invoke(local_cli, ['dedup', '--dbpath', db, '--root', root,
+                                      '--trash-dir', 'bin/old', '--apply'])
+        assert r.exit_code == 0
+        assert '0 confirmed' in r.output
+        assert os.path.exists(os.path.join(root, 'incoming/old disk/p.jpg'))
+
     def test_limit_stops_after_n(self, tmp_path, runner):
         root, db = self._indexed(tmp_path, runner, {
             '2015/a.jpg': b'aaa', 'incoming/old disk/a.jpg': b'aaa',
