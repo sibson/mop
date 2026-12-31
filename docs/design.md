@@ -23,6 +23,11 @@ what an index *is* — it has no bucket/filesystem-specific code. Each backend
 writes into its own SQLite file; there is no shared/live database, and no
 process holds a db open longer than one command invocation.
 
+mop knows nothing about any particular archive. A workflow such as "file this
+folder by capture year" lives with the archive it serves, and imports
+`local.refresh()` and `local.trash_dupes()`, passing its own rules for which
+files may go and which copies count as survivors.
+
 Commands can also be run standalone (`./local.py ...`, `./b2.py ...`,
 `./store.py ...`) — `mopcli.py` just wires the three click groups together
 under one binary.
@@ -78,10 +83,17 @@ Nothing in mop deletes data outright:
 - `local.py trash`/`dedup` move files into `<root>/.trash/`, preserving
   relative path, and append an entry to `trashed.log` — recoverable by `mv`
   back, auditable by reading the log.
-- `dedup` re-hashes files fresh at removal time (never trusts the index alone)
-  and only trashes a copy once a live survivor's hash is confirmed to match.
+- `trash_dupes()` (behind `dedup`) re-hashes files fresh at removal time (never
+  trusts the index alone) and only trashes a copy once a live survivor's hash
+  is confirmed to match. With `keep_one`, the survivor may be one of the
+  removable copies.
   A stale index row or a changed file surfaces as a mismatch and is left
   alone.
+- `trash` moves exactly what it is given, without that check. Don't feed it
+  index output to remove duplicates; use `dedup`.
+- `index`, `dedup` and `trash` refuse files on a network mount unless given
+  `--allow-network`, and never open an index on one: SQLite's WAL mode is not
+  safe there.
 - `b2.py hide` marks an object hidden (B2's own soft-delete); it does not
   permanently remove it. `--dry-run` and `--log` make a real run inspectable
   and auditable before/after the fact.

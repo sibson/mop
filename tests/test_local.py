@@ -4,6 +4,7 @@ import pytest
 from click.testing import CliRunner
 
 import store
+import local
 from local import cli as local_cli
 from store import cli as store_cli
 
@@ -61,7 +62,7 @@ class TestIndex:
         by_name = {r[0].rsplit('/', 1)[-1]: r for r in rows}
         # size column populated; fileName captured in extra.
         assert by_name['a.txt'][3] == len(b'hello')
-        assert store.loads(by_name['a.txt'][4]) == {'fileName': 'a.txt'}
+        assert store.loads(by_name['a.txt'][4])['fileName'] == 'a.txt'
         # uri is a file:// absolute path
         assert by_name['a.txt'][0].startswith('file://')
 
@@ -109,39 +110,35 @@ class TestIndex:
             import os
             assert os.path.exists('.mop.db')
 
-    def test_index_skip_existing(self, tmp_path, runner):
-        root = self._tree(tmp_path, {'a.txt': b'hello'})
-        dbpath = str(tmp_path / 'skip.db')
-
-        first = runner.invoke(local_cli, ['index', '--dbpath', dbpath, root])
-        assert first.exit_code == 0
-        assert 'a.txt' in first.output
-
-        # Second run with --skip-existing: already-indexed file is skipped, not
-        # re-hashed/re-printed, and reported in the summary.
-        with patch('local.sha1') as mock_sha1:
-            second = runner.invoke(
-                local_cli, ['index', '--skip-existing', '--dbpath', dbpath, root])
-        assert second.exit_code == 0
-        mock_sha1.assert_not_called()
-        assert 'a.txt' not in second.output
-        assert '1 already-indexed skipped' in second.output
-
-        conn = store.connect(dbpath)
-        assert conn.execute('SELECT COUNT(*) FROM files').fetchone()[0] == 1
-        conn.close()
-
-    def test_index_without_skip_existing_reindexes(self, tmp_path, runner):
-        root = self._tree(tmp_path, {'a.txt': b'hello'})
-        dbpath = str(tmp_path / 'reidx.db')
+    def test_index_hashes_only_new_and_changed_files(self, tmp_path, runner):
+        root = self._tree(tmp_path, {'same.txt': b'same', 'edited.txt': b'old'})
+        dbpath = str(tmp_path / 'incr.db')
         assert runner.invoke(local_cli, ['index', '--dbpath', dbpath, root]).exit_code == 0
-        # Re-run without the flag: file is re-hashed and upserted (still 1 row).
+        self._tree(tmp_path, {'edited.txt': b'newer', 'added.txt': b'add'})
         second = runner.invoke(local_cli, ['index', '--dbpath', dbpath, root])
-        assert second.exit_code == 0
-        assert 'a.txt' in second.output
-        conn = store.connect(dbpath)
-        assert conn.execute('SELECT COUNT(*) FROM files').fetchone()[0] == 1
-        conn.close()
+        assert 'edited.txt' in second.output
+        assert 'added.txt' in second.output
+        assert 'same.txt' not in second.output
+
+    def test_index_drops_missing_files_under_path_only(self, tmp_path, runner):
+        import os
+        root = self._tree(tmp_path, {'a/gone.txt': b'1', 'a/kept.txt': b'2', 'a_b/gone.txt': b'3'})
+        dbpath = str(tmp_path / 'gone.db')
+        runner.invoke(local_cli, ['index', '--dbpath', dbpath, root])
+        os.remove(os.path.join(root, 'a/gone.txt'))
+        os.remove(os.path.join(root, 'a_b/gone.txt'))
+        runner.invoke(local_cli, ['index', '--dbpath', dbpath, os.path.join(root, 'a')])
+        uris = [u for (u,) in store.connect(dbpath).execute('SELECT uri FROM files ORDER BY uri')]
+        assert [u.split('/tree/')[1] for u in uris] == ['a/kept.txt', 'a_b/gone.txt']
+
+    def test_index_missing_path_keeps_rows(self, tmp_path, runner):
+        import os
+        root = self._tree(tmp_path, {'a.txt': b'1'})
+        dbpath = str(tmp_path / 'unmounted.db')
+        runner.invoke(local_cli, ['index', '--dbpath', dbpath, root])
+        os.rename(root, root + '-moved')
+        assert runner.invoke(local_cli, ['index', '--dbpath', dbpath, root]).exit_code != 0
+        assert store.connect(dbpath).execute('SELECT COUNT(*) FROM files').fetchone()[0] == 1
 
     def test_index_handles_nested_dirs(self, tmp_path, runner):
         root = self._tree(tmp_path, {'sub/deep.txt': b'deep'})
@@ -265,7 +262,7 @@ class TestDedup:
             '2015/photo.jpg': b'same-bytes',
             'incoming/old disk/photo.jpg': b'same-bytes',
         })
-        r = runner.invoke(local_cli, ['dedup', '--dbpath', db, '--root', root, '--apply'])
+        r = runner.invoke(local_cli, ['dedup', '--prune-prefix', 'incoming/old disk', '--dbpath', db, '--root', root, '--apply'])
         assert r.exit_code == 0
         assert '1 confirmed' in r.output
         import os
@@ -278,12 +275,21 @@ class TestDedup:
             '2015/p.jpg': b'dup',
             'incoming/old disk/p.jpg': b'dup',
         })
-        r = runner.invoke(local_cli, ['dedup', '--dbpath', db, '--root', root])
+        r = runner.invoke(local_cli, ['dedup', '--prune-prefix', 'incoming/old disk', '--dbpath', db, '--root', root])
         assert r.exit_code == 0
         assert 'would trash' in r.output
         import os
         assert os.path.exists(os.path.join(root, 'incoming/old disk/p.jpg'))
         assert not os.path.exists(os.path.join(root, '.trash'))
+
+    def test_changed_survivor_does_not_count(self, tmp_path, runner):
+        import os
+        root, db = self._indexed(tmp_path, runner, {'2015/p': b'dup', 'incoming/p': b'dup'})
+        with open(os.path.join(root, '2015/p'), 'wb') as fh:
+            fh.write(b'rot')
+        r = runner.invoke(local_cli, ['dedup', '--dbpath', db, '--root', root, '--prune-prefix', 'incoming', '--apply'])
+        assert '1 groups without a live survivor' in r.output
+        assert os.path.exists(os.path.join(root, 'incoming/p'))
 
     def test_fresh_hash_mismatch_is_not_trashed(self, tmp_path, runner):
         # indexed as identical, but the removable file changed after indexing:
@@ -295,7 +301,7 @@ class TestDedup:
         import os
         with open(os.path.join(root, 'incoming/old disk/p.jpg'), 'wb') as fh:
             fh.write(b'TAMPERED-now-different')
-        r = runner.invoke(local_cli, ['dedup', '--dbpath', db, '--root', root, '--apply'])
+        r = runner.invoke(local_cli, ['dedup', '--prune-prefix', 'incoming/old disk', '--dbpath', db, '--root', root, '--apply'])
         assert r.exit_code == 0
         assert 'MISMATCH' in r.output
         assert '1 mismatch' in r.output
@@ -307,7 +313,7 @@ class TestDedup:
             'incoming/old disk/a/p.jpg': b'dup',
             'incoming/old disk/b/p.jpg': b'dup',
         })
-        r = runner.invoke(local_cli, ['dedup', '--dbpath', db, '--root', root, '--apply'])
+        r = runner.invoke(local_cli, ['dedup', '--prune-prefix', 'incoming/old disk', '--dbpath', db, '--root', root, '--apply'])
         assert r.exit_code == 0
         assert '0 confirmed' in r.output
         import os
@@ -319,7 +325,7 @@ class TestDedup:
             '.trash/2015/p.jpg': b'dup',
             'incoming/old disk/p.jpg': b'dup',
         })
-        r = runner.invoke(local_cli, ['dedup', '--dbpath', db, '--root', root, '--apply'])
+        r = runner.invoke(local_cli, ['dedup', '--prune-prefix', 'incoming/old disk', '--dbpath', db, '--root', root, '--apply'])
         assert r.exit_code == 0
         assert '0 confirmed' in r.output
         import os
@@ -332,7 +338,7 @@ class TestDedup:
         os.symlink(os.path.join(root, 'incoming/old disk/a.jpg'), os.path.join(root, '2015/a.jpg'))
         db = str(tmp_path / 'idx.db')
         assert runner.invoke(local_cli, ['index', '--dbpath', db, root]).exit_code == 0
-        r = runner.invoke(local_cli, ['dedup', '--dbpath', db, '--root', root, '--apply'])
+        r = runner.invoke(local_cli, ['dedup', '--prune-prefix', 'incoming/old disk', '--dbpath', db, '--root', root, '--apply'])
         assert r.exit_code == 0
         assert '0 confirmed' in r.output
         assert os.path.exists(os.path.join(root, 'incoming/old disk/a.jpg'))
@@ -346,7 +352,7 @@ class TestDedup:
         db = str(tmp_path / 'idx.db')
         assert runner.invoke(local_cli, ['index', '--dbpath', db, root]).exit_code == 0
         assert runner.invoke(local_cli, ['index', '--dbpath', db, str(other)]).exit_code == 0
-        r = runner.invoke(local_cli, ['dedup', '--dbpath', db, '--root', root, '--apply'])
+        r = runner.invoke(local_cli, ['dedup', '--prune-prefix', 'incoming/old disk', '--dbpath', db, '--root', root, '--apply'])
         assert r.exit_code == 0
         assert '0 confirmed' in r.output
         assert os.path.exists(os.path.join(root, 'incoming/old disk/a.jpg'))
@@ -358,7 +364,7 @@ class TestDedup:
             '2016/a.jpg': b'v2',
             'incoming/old disk/a.jpg': b'v2',
         })
-        r = runner.invoke(local_cli, ['dedup', '--dbpath', db, '--root', root, '--apply'])
+        r = runner.invoke(local_cli, ['dedup', '--prune-prefix', 'incoming/old disk', '--dbpath', db, '--root', root, '--apply'])
         assert r.exit_code == 0
         assert 'ERROR' in r.output
         assert open(os.path.join(root, '.trash/incoming/old disk/a.jpg'), 'rb').read() == b'v1-only-copy'
@@ -377,7 +383,7 @@ class TestDedup:
                 raise KeyboardInterrupt
             return real(s, d)
         monkeypatch.setattr(local.shutil, 'move', move)
-        runner.invoke(local_cli, ['dedup', '--dbpath', db, '--root', root, '--apply'])
+        runner.invoke(local_cli, ['dedup', '--prune-prefix', 'incoming/old disk', '--dbpath', db, '--root', root, '--apply'])
         log = open(os.path.join(root, '.trash/trashed.log')).read().splitlines()
         assert len(log) == 1
 
@@ -401,7 +407,7 @@ class TestDedup:
     def test_missing_db_is_an_error(self, tmp_path, runner):
         import os
         root = _tree(tmp_path, {'a': b'a'})
-        r = runner.invoke(local_cli, ['dedup', '--dbpath', str(tmp_path / 'typo.db'),
+        r = runner.invoke(local_cli, ['dedup', '--prune-prefix', 'incoming/old disk', '--dbpath', str(tmp_path / 'typo.db'),
                                       '--root', root])
         assert r.exit_code != 0
         assert not os.path.exists(tmp_path / 'typo.db')
@@ -440,7 +446,7 @@ class TestDedup:
             'bin/old/2015/p.jpg': b'dup',
             'incoming/old disk/p.jpg': b'dup',
         })
-        r = runner.invoke(local_cli, ['dedup', '--dbpath', db, '--root', root,
+        r = runner.invoke(local_cli, ['dedup', '--prune-prefix', 'incoming/old disk', '--dbpath', db, '--root', root,
                                       '--trash-dir', 'bin/old', '--apply'])
         assert r.exit_code == 0
         assert '0 confirmed' in r.output
@@ -452,10 +458,65 @@ class TestDedup:
             '2015/b.jpg': b'bbb', 'incoming/old disk/b.jpg': b'bbb',
         })
         r = runner.invoke(local_cli,
-                          ['dedup', '--dbpath', db, '--root', root, '--apply', '--limit', '1'])
+                          ['dedup', '--prune-prefix', 'incoming/old disk', '--dbpath', db, '--root', root, '--apply', '--limit', '1'])
         assert r.exit_code == 0
         assert '1 confirmed' in r.output
         import os
         trashed = [os.path.exists(os.path.join(root, '.trash/incoming/old disk/a.jpg')),
                    os.path.exists(os.path.join(root, '.trash/incoming/old disk/b.jpg'))]
         assert sum(trashed) == 1  # stopped after exactly one
+
+
+MOUNTS = """/dev/sdb1 on /srv/files type ext4 (rw)
+/dev/disk3s1 on / (apfs, local, journaled)
+//me@nas.local/Photos on /Volumes/My Photos (smbfs, nodev)
+//10.0.0.1/Photos on /mnt/cifs type cifs (rw)
+nas:/export on /mnt/nfs type nfs4 (rw)
+"""
+
+
+class TestNetworkMounts:
+
+    @pytest.mark.parametrize('path, source', [
+        ('/srv/files/photos', None),
+        ('/mnt/cifs-not', None),
+        ('/Volumes/My Photos/2015', '//me@nas.local/Photos'),
+        ('/mnt/cifs', '//10.0.0.1/Photos'),
+        ('/mnt/nfs/x', 'nas:/export'),
+    ])
+    def test_network_mount(self, path, source):
+        assert local.network_mount(path, MOUNTS) == source
+
+    def test_network_files_need_a_flag_and_index_must_be_local(self, tmp_path, runner, monkeypatch):
+        root = _tree(tmp_path, {'photos/a.txt': b'1'})
+        db, remote = str(tmp_path / 'i.db'), root + '/photos'
+        monkeypatch.setattr(local, 'network_mount', lambda p, mounts: '//nas/x' if p.startswith(remote) else None)
+        index = lambda *args: runner.invoke(local_cli, ['index', *args]).exit_code
+        assert index('--dbpath', db, remote) != 0
+        assert index('--allow-network', '--dbpath', db, remote) == 0
+        assert index('--allow-network', '--dbpath', remote + '/i.db', remote) != 0
+
+
+class TestKeepOne:
+
+    def _dedup(self, tmp_path, files, survivor, gone=()):
+        import os
+        root = os.path.realpath(_tree(tmp_path, files))
+        conn = store.connect(str(tmp_path / 'k.db'), create=True)
+        local.refresh(conn, root)
+        for rel in gone:
+            os.remove(os.path.join(root, rel))
+        local.trash_dupes(conn, root, lambda rel: rel.startswith('in/'), survivor, keep_one=True, apply=True)
+        return sorted(os.path.relpath(p, root) for p in local.walk(root) if '.trash' not in p)
+
+    def test_keeps_one_copy(self, tmp_path):
+        files = {'in/a': b'x', 'in/sub/a': b'x', 'in/b': b'y'}
+        assert self._dedup(tmp_path, files, lambda rel: False) == ['in/a', 'in/b']
+
+    def test_missing_copy_is_never_the_one_kept(self, tmp_path):
+        files = {'in/a': b'x', 'in/sub/a': b'x'}
+        assert self._dedup(tmp_path, files, lambda rel: False, gone=['in/a']) == ['in/sub/a']
+
+    def test_unlisted_copy_outside_does_not_count(self, tmp_path):
+        files = {'in/a': b'x', 'other/a': b'x', '2015/b': b'y', 'in/b': b'y'}
+        assert self._dedup(tmp_path, files, lambda rel: rel.startswith('2015/')) == ['2015/b', 'in/a', 'other/a']
