@@ -2,16 +2,33 @@ import functools, io, statistics
 from collections import defaultdict
 from pathlib import Path
 
+import pillow_heif
 from PIL import ExifTags, Image, ImageOps, ImageStat, UnidentifiedImageError
 
 
-SUFFIXES = ('.jpg', '.jpeg', '.png', '.gif', '.tif', '.tiff', '.bmp')
-FORMATS = ('JPEG', 'PNG', 'GIF', 'TIFF', 'BMP', 'WEBP')
+pillow_heif.register_heif_opener()
+
+SUFFIXES = ('.jpg', '.jpeg', '.png', '.gif', '.tif', '.tiff', '.bmp', '.heic', '.heif')
+FORMATS = ('JPEG', 'PNG', 'GIF', 'TIFF', 'BMP', 'WEBP', 'HEIF')
 EXIF_BLOCKS = ('exif', 'Raw profile type exif')
 MAX_BYTES = 2 ** 29
 BITS = 128
 MIN_CONTRAST = 4
 SAME_GREY = 1
+
+
+def cut_short(data):
+    start = 0
+    while start + 8 <= len(data):
+        size, kind = int.from_bytes(data[start:start + 4]), data[start + 4:start + 8]
+        if size == 1:
+            size = int.from_bytes(data[start + 8:start + 16])
+        if kind == b'mdat' and start + size > len(data):
+            return True
+        if size < 8:
+            return False
+        start += size
+    return False
 
 
 def shrink(path, side):
@@ -20,6 +37,8 @@ def shrink(path, side):
     data = Path(path).read_bytes()
     try:
         with Image.open(io.BytesIO(data), formats=FORMATS) as img:
+            if img.format == 'HEIF' and cut_short(data):
+                raise ValueError('file is cut short')
             width, height = img.size
             if img.format != 'TIFF' and img.getexif().get(ExifTags.Base.Orientation) in (5, 6, 7, 8):
                 width, height = height, width

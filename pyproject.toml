@@ -8,6 +8,7 @@ dependencies = [
     "b2sdk",
     "click",
     "pillow",
+    "pillow-heif>=1.9",
 ]
 
 [dependency-groups]

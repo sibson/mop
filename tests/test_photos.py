@@ -3,6 +3,7 @@ import os
 import random
 import struct
 
+import pillow_heif
 import pytest
 from click.testing import CliRunner
 from PIL import EpsImagePlugin, ExifTags, Image, ImageDraw, PngImagePlugin
@@ -58,6 +59,15 @@ def names(rows):
 def photo_rows(db):
     return {os.path.basename(path): tuple(row) for path, *row in store.connect(db).execute(
         'SELECT path, width, height, fingerprint FROM files JOIN photos USING (sha1)')}
+
+
+UNREADABLE = (0, 0, None)
+
+
+def before_heic(db):
+    conn = store.connect(db)
+    conn.execute('UPDATE photos SET width = NULL, height = NULL WHERE width = 0')
+    conn.commit()
 
 
 class TestSimilar:
@@ -247,7 +257,7 @@ class TestIndexFingerprints:
         result = index(folder, db)
         for name in ('cut.jpg', 'empty.jpg'):
             assert f'SKIP {folder}/{name}: not a readable photo' in result.stderr
-            assert photo_rows(db)[name] == (None, None, None)
+            assert photo_rows(db)[name] == UNREADABLE
         assert photo_rows(db)['whole.jpg'][2]
 
     def test_postscript_named_jpg_never_reaches_ghostscript(self, folder, db, monkeypatch):
@@ -268,7 +278,7 @@ class TestIndexFingerprints:
         monkeypatch.setattr(photos, 'MAX_BYTES', 100)
         monkeypatch.setattr(photos.Path, 'read_bytes', None)
         assert 'file too large' in index(folder, db).stderr
-        assert photo_rows(db)['video.jpg'] == (None, None, None)
+        assert photo_rows(db)['video.jpg'] == UNREADABLE
 
     def test_a_huge_photo_does_not_stop_the_index(self, folder, db, monkeypatch):
         monkeypatch.setattr(Image, 'MAX_IMAGE_PIXELS', 100)
@@ -317,6 +327,83 @@ class TestIndexFingerprints:
         width, height, fingerprint = photo_rows(db)[f'a.{suffix}']
         assert (width, height) == size
         assert fingerprint
+
+
+class TestHeic:
+
+    @pytest.mark.parametrize('thumbnails, decoded', [([320], (320, 240)), ([64], (800, 600)), ([], (800, 600))])
+    def test_decodes_the_thumbnail_if_it_is_large_enough(self, folder, thumbnails, decoded):
+        picture().save(folder / 'a.heic', thumbnails=thumbnails)
+        grey, width, height = photos.shrink(folder / 'a.heic', 72)
+        assert grey.size == decoded
+        assert (width, height) == (800, 600)
+
+    @pytest.mark.parametrize('thumbnails', [[320], []])
+    def test_matches_a_smaller_jpeg(self, folder, db, thumbnails):
+        img = picture()
+        img.save(folder / 'a.HEIC', format='HEIF', thumbnails=thumbnails)
+        img.resize((400, 300)).save(folder / 'b.jpg')
+        index(folder, db)
+        assert names(similar(db)) == {('b.jpg', 'a.HEIC')}
+
+    @pytest.mark.parametrize('orientation', range(1, 9))
+    @pytest.mark.parametrize('thumbnails', [[320], []])
+    def test_rotation_is_applied_once(self, folder, db, orientation, thumbnails):
+        img = picture()
+        exif = Image.Exif()
+        exif[ExifTags.Base.Orientation] = orientation
+        img.save(folder / 'a.heic', exif=exif.tobytes(), thumbnails=thumbnails)
+        img.save(folder / 'b.png', exif=exif)
+        stored = pillow_heif.open_heif(folder / 'a.heic')
+        still_tagged = Image.Exif()
+        still_tagged.load(stored.info['exif'])
+        assert still_tagged[ExifTags.Base.Orientation] == orientation
+        index(folder, db)
+        rows = photo_rows(db)
+        size = (600, 800) if orientation > 4 else (800, 600)
+        assert rows['a.heic'][:2] == rows['b.png'][:2] == stored.size == size
+        [line] = similar(db, '--json')
+        assert json.loads(line[0])['turned'] == 0
+
+    def test_a_cut_file_is_reported_once(self, folder, db):
+        img = picture(size=(1600, 1200))
+        img.save(folder / 'whole.heic', tile_size=512)
+        data = (folder / 'whole.heic').read_bytes()
+        (folder / 'cut.heic').write_bytes(data[:len(data) * 9 // 10])
+        (folder / 'empty.heic').write_bytes(b'')
+        stderr = index(folder, db).stderr
+        assert f'SKIP {folder}/cut.heic: not a readable photo: file is cut short' in stderr
+        assert f'SKIP {folder}/empty.heic: not a readable photo' in stderr
+        rows = photo_rows(db)
+        assert rows['cut.heic'] == rows['empty.heic'] == UNREADABLE
+        assert rows['whole.heic'][2]
+        assert 'SKIP' not in index(folder, db).stderr
+
+    def test_an_older_index_gains_them_without_reading_the_rest_again(self, folder, db, monkeypatch):
+        for seed, (name, fmt) in enumerate((('a.jpg', 'JPEG'), ('b.heic', 'HEIF'), ('named.jpg', 'HEIF'))):
+            picture(seed).save(folder / name, format=fmt)
+        monkeypatch.setattr(photos, 'SUFFIXES', ('.jpg',))
+        monkeypatch.setattr(photos, 'FORMATS', ('JPEG',))
+        index(folder, db)
+        assert photo_rows(db)['named.jpg'] == UNREADABLE
+        before_heic(db)
+        monkeypatch.undo()
+        monkeypatch.setattr(local, 'sha1', None)
+        assert '0 hashed, 3 unchanged, 0 gone, 0 unreadable, 2 fingerprinted' in index(folder, db).stderr
+        assert all(row[2] for row in photo_rows(db).values())
+        assert '0 fingerprinted' in index(folder, db).stderr
+
+    def test_an_older_index_merged_in_later_gains_them_too(self, folder, db, tmp_path, monkeypatch):
+        index(folder, db)
+        picture().save(folder / 'named.jpg', format='HEIF')
+        older = str(tmp_path / 'older.db')
+        monkeypatch.setattr(photos, 'FORMATS', ('JPEG',))
+        index(folder, older)
+        before_heic(older)
+        monkeypatch.undo()
+        assert CliRunner().invoke(store_cli, ['merge', db, older]).exit_code == 0
+        assert '1 fingerprinted' in index(folder, db).stderr
+        assert photo_rows(db)['named.jpg'][2]
 
 
 class TestCandidates:
