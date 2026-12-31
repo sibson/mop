@@ -1,6 +1,7 @@
 import json
 import os
 import random
+import struct
 
 import pytest
 from click.testing import CliRunner
@@ -15,6 +16,15 @@ from store import cli as store_cli
 def picture(seed=1, size=(800, 600)):
     r = random.Random(seed)
     return Image.frombytes('RGB', (16, 12), r.randbytes(16 * 12 * 3)).resize(size, Image.Resampling.BICUBIC)
+
+
+def exif_bytes(orientation, resolution):
+    def entry(tag, value):
+        if isinstance(value, str):
+            return struct.pack('<HHI4s', tag, 2, 4, value.encode()[:4])
+        return struct.pack('<HHIHH', tag, 3, 1, value, 0)
+    entries = entry(0x0112, orientation) + entry(0x011A, resolution)
+    return b'Exif\0\0II*\0' + struct.pack('<IH', 8, 2) + entries + bytes(4)
 
 
 @pytest.fixture
@@ -114,6 +124,19 @@ class TestSimilar:
         picture(2).save(folder / 'b.png')
         assert similar(db) == []
         assert [row[1] for row in similar(db, '--min-match', '0')] == ['-']
+
+    def test_network_photos_need_a_flag_and_index_must_be_local(self, folder, db, monkeypatch):
+        img = picture()
+        img.save(folder / 'a.png')
+        img.resize((400, 300)).save(folder / 'b.png')
+        index(folder, db)
+        run = lambda *args: CliRunner().invoke(local.cli, ['similar', '--dbpath', db, *args]).exit_code
+        monkeypatch.setattr(local, 'network_mount', lambda p: '//nas/x' if p == str(folder) else None)
+        assert run() == 1
+        assert run('--allow-network') == 0
+        assert run('--min-match', '0') == 0
+        monkeypatch.setattr(local, 'network_mount', lambda p: '//nas/x')
+        assert run('--allow-network') == 1
 
     def test_a_missing_photo_is_skipped(self, folder, db):
         img = picture()
@@ -245,16 +268,38 @@ class TestIndexFingerprints:
         picture().save(folder / 'huge.jpg')
         assert 'not a readable photo' in index(folder, db).stderr
 
-    def test_a_read_error_is_tried_again_next_time(self, folder, db, monkeypatch):
-        picture().save(folder / 'a.jpg')
-
-        def fail(path):
-            raise OSError(5, 'Input/output error', path)
-        with monkeypatch.context() as m:
-            m.setattr(photos, 'fingerprint', fail)
-            assert '1 unreadable' in index(folder, db).stderr
+    @pytest.mark.parametrize('name, options', [('a.jpg', {}), ('a.tif', {'compression': 'tiff_lzw'})])
+    def test_a_read_error_is_tried_again_next_time(self, folder, db, name, options):
+        picture().save(folder / name, **options)
         index(folder, db)
-        assert photo_rows(db)['a.jpg'][2]
+        conn = store.connect(db)
+        conn.execute('DELETE FROM photos')
+        conn.commit()
+        os.chmod(folder / name, 0)
+        try:
+            assert '1 unreadable' in index(folder, db).stderr
+        finally:
+            os.chmod(folder / name, 0o644)
+        assert photo_rows(db) == {}
+        index(folder, db)
+        assert photo_rows(db)[name][2]
+
+    @pytest.mark.parametrize('suffix', ['png', 'tif'])
+    def test_sixteen_bit_grey_matches_its_eight_bit_copy(self, folder, db, suffix):
+        grey = picture().convert('L')
+        grey.save(folder / 'a.png')
+        grey.convert('I').point(lambda v: v * 257).convert('I;16').save(folder / f'deep.{suffix}')
+        index(folder, db)
+        assert [set(pair) for pair in names(similar(db))] == [{'a.png', f'deep.{suffix}'}]
+
+    @pytest.mark.parametrize('suffix', ['png', 'jpg'])
+    @pytest.mark.parametrize('orientation, resolution, size', [('six', 72, (800, 600)), (6, 'high', (600, 800))])
+    def test_malformed_exif_does_not_hide_a_photo(self, folder, db, suffix, orientation, resolution, size):
+        picture().save(folder / f'a.{suffix}', exif=exif_bytes(orientation, resolution))
+        index(folder, db)
+        width, height, fingerprint = photo_rows(db)[f'a.{suffix}']
+        assert (width, height) == size
+        assert fingerprint
 
 
 class TestCandidates:

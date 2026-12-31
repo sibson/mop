@@ -180,13 +180,18 @@ def pair_line(small, large, bits, match, turn, as_json):
               help='Lowest correlation between small grey copies; 0 skips this check and reads no photos')
 @click.option('--json', 'as_json', is_flag=True,
               help='One JSON object per line; turned is how far to turn the smaller photo clockwise to match')
-def similar(dbpath, filter_prefix, exclude_prefix, max_bits, min_match, as_json):
+@allow_network_option
+def similar(dbpath, filter_prefix, exclude_prefix, max_bits, min_match, as_json, allow_network):
     """List pairs of similar photos, the smaller first. Moves nothing.
 
     Columns: bits that differ, match, size, '<' or '=' (same number of pixels),
     size, path, path. Exact copies count as one photo, shown under one path.
     """
+    require_local(dbpath, True, dbpath)
     found = load_photos(store.connect(dbpath), filter_prefix, exclude_prefix)
+    folder = os.path.commonpath([os.path.dirname(photo[0]) for photo in found.values()] or ['/'])
+    if min_match and os.path.isdir(folder):
+        require_local(folder, allow_network)
     wanted = {sha for sha, photo in found.items() if photo[0].startswith(filter_prefix)}
     prints = {sha: int(photo[3], 16) for sha, photo in found.items()}
 

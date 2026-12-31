@@ -1,7 +1,8 @@
-import functools, statistics
+import functools, io, statistics
 from collections import defaultdict
+from pathlib import Path
 
-from PIL import ExifTags, Image, ImageOps, ImageStat
+from PIL import ExifTags, Image, ImageOps, ImageStat, UnidentifiedImageError
 
 
 SUFFIXES = ('.jpg', '.jpeg', '.png', '.gif', '.tif', '.tiff', '.bmp')
@@ -12,16 +13,21 @@ SAME_GREY = 1
 
 
 def shrink(path, side):
+    data = Path(path).read_bytes()
     try:
-        with Image.open(path, formats=FORMATS) as img:
+        with Image.open(io.BytesIO(data), formats=FORMATS) as img:
             width, height = img.size
             if img.format != 'TIFF' and img.getexif().get(ExifTags.Base.Orientation) in (5, 6, 7, 8):
                 width, height = height, width
             img.draft('L', (side, side))
-            return ImageOps.exif_transpose(img).convert('L'), width, height
+            img.info.pop('exif', None)
+            upright = ImageOps.exif_transpose(img)
+            if upright.mode.startswith('I'):
+                upright = upright.convert('I').point(lambda grey: grey / 256)
+            return upright.convert('L'), width, height
+    except UnidentifiedImageError as e:
+        raise ValueError('not a readable photo: unknown format') from e
     except Exception as e:
-        if getattr(e, 'errno', None):
-            raise
         raise ValueError(f'not a readable photo: {e}') from e
 
 
