@@ -37,7 +37,7 @@ def fingerprint(path):
     down = grey.resize((8, 9), Image.Resampling.BOX).tobytes()
     bits = [brighter(across[r * 9 + c], across[r * 9 + c + 1], c >= 4) for r in range(8) for c in range(8)]
     bits += [brighter(down[i], down[i + 8], i >= 32) for i in range(64)]
-    return width, height, f'{int("".join("01"[bit] for bit in bits), 2):032x}'
+    return width, height, f'{int("".join("1" if bit else "0" for bit in bits), 2):032x}'
 
 
 def quarter_turn(print_):
