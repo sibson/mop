@@ -11,7 +11,8 @@ narrow commands, piped together, rather than one command that does everything.
 ```
 mopcli.py          unified CLI entry point (click group of group)
   ├── b2.py         index/inspect/hide against a B2 bucket
-  ├── local.py      index/trash/dedup against a local filesystem
+  ├── local.py      index/trash/dedup/similar against a local filesystem
+  │     └── photos.py photo fingerprints: make, turn, search, compare
   └── store.py      the index format itself: schema, connect(), FileMetaData,
                      and cross-index commands (ls, meta, missing, present,
                      merge, dupes, usage)
@@ -34,7 +35,7 @@ under one binary.
 
 ## Data model
 
-One index = one SQLite file, one `files` table, keyed by URI (the file's
+One index = one SQLite file. Its `files` table is keyed by URI (the file's
 location — `file:///path` or `b2://bucket/path`). `sha1` (content hash) is a
 plain indexed column, not a separate maintained structure: dedup and
 cross-index present/missing/merge are ordinary SQL over that index rather than
@@ -63,6 +64,32 @@ Rationale:
   (`fileName`, `bucket`, `fileId`, ...) without schema churn or a column per
   backend-specific field.
 
+### Photo fingerprints
+
+```sql
+CREATE TABLE photos (
+    sha1        TEXT PRIMARY KEY,  -- same as files.sha1
+    width       INTEGER,           -- pixels, after EXIF rotation
+    height      INTEGER,
+    fingerprint TEXT               -- 128 bits as hex
+);
+```
+
+- A fingerprint belongs to the content, so exact copies share a row and a moved
+  file keeps its own. Rows stay when their files go, because a move looks like
+  one file going and another arriving.
+- No row means the photo has not been tried. A row without a fingerprint means
+  it is nearly blank or, with no size either, unreadable; neither is tried
+  again. A disk error stores no row, so the next run tries again.
+- Changing how fingerprints are made means emptying `photos`: `index` never
+  recomputes a row that exists.
+
+Each bit says whether one cell of a small grey grid is brighter than the next:
+64 across a 9x8 grid and 64 down an 8x9 one. The two grids mirror each other,
+so turning a photo by 90 degrees only reorders and flips bits, and sideways
+copies are found without storing more. Cells that are about equal count the one
+nearer the centre as brighter, because that rule also turns with the photo.
+
 Pragmas on connect: `journal_mode=WAL`, `synchronous=NORMAL`. Callers control
 their own transactions/commits — `store.connect()` never commits for you.
 
@@ -74,7 +101,7 @@ key/value store) is in [sqlite-migration-spec.md](sqlite-migration-spec.md).
 | Area | Commands | Role |
 |------|----------|------|
 | `b2.py` | `login`, `sha1sum`, `index`, `usage`, `hide` | Read/inspect a B2 bucket; `hide` is the only mutation, and only marks objects for B2 lifecycle aging (not a delete) |
-| `local.py` | `sha1sum`, `index`, `trash`, `dedup` | Read/inspect a local tree; `trash`/`dedup` move files, never delete them outright |
+| `local.py` | `sha1sum`, `index`, `similar`, `trash`, `dedup` | Read/inspect a local tree; `similar` only reports; `trash`/`dedup` move files, never delete them outright |
 | `store.py` | `mk`, `rm`, `truncate`, `ls`, `meta`, `missing`, `present`, `merge`, `dupes`, `usage` | Operate on index files directly: create/inspect/compare/combine, independent of where the index came from |
 
 ## Safety model
@@ -91,9 +118,11 @@ Nothing in mop deletes data outright:
   case-insensitive disk, are the same file and never count as two copies.
   A stale index row or a changed file surfaces as a mismatch and is left
   alone.
+- `similar` never feeds `dedup`. Burst shots score as high as real copies with
+  changed brightness, so a match is a suggestion for a person to check.
 - `trash` moves exactly what it is given, without that check. Don't feed it
   index output to remove duplicates; use `dedup`.
-- `index`, `dedup` and `trash` refuse files on a network mount unless given
+- `index`, `similar`, `dedup` and `trash` refuse files on a network mount unless given
   `--allow-network`, and never open an index on one: SQLite's WAL mode is not
   safe there.
 - `b2.py hide` marks an object hidden (B2's own soft-delete); it does not
