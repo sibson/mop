@@ -87,7 +87,8 @@ Nothing in mop deletes data outright:
   trusts the index alone) and only trashes a copy once a live survivor's hash
   is confirmed to match. If a caller's rules let the same copy be both
   removable and a survivor, one such copy stays; copies that may not be
-  removed are kept first.
+  removed are kept first. Hardlinks, and other spellings of one path on a
+  case-insensitive disk, are the same file and never count as two copies.
   A stale index row or a changed file surfaces as a mismatch and is left
   alone.
 - `trash` moves exactly what it is given, without that check. Don't feed it

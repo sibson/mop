@@ -535,3 +535,70 @@ class TestRemovableSurvivors:
     def test_copy_outside_is_kept_over_a_removable_one(self, tmp_path):
         files = {'in/a': b'x', '2015/summer/a': b'x'}
         assert self._dedup(tmp_path, files, ('2015/', 'in/')) == ['2015/summer/a']
+
+
+class TestSameFileUnderTwoNames:
+
+    def _apply(self, tmp_path, runner, root, *args):
+        db = str(tmp_path / 'i.db')
+        assert runner.invoke(local_cli, ['index', '--dbpath', db, root]).exit_code == 0
+        return runner.invoke(local_cli, ['dedup', '--dbpath', db, '--root', root, '--prune-prefix', 'in',
+                                         '--apply', *args])
+
+    def test_hardlink_is_not_a_second_copy(self, tmp_path, runner):
+        import os
+        root = _tree(tmp_path, {'in/a': b'x', 'keep/b': b'y'})
+        os.link(root + '/in/a', root + '/keep/a')
+        r = self._apply(tmp_path, runner, root)
+        assert '0 confirmed' in r.output
+        assert os.path.exists(root + '/in/a')
+
+    def test_other_spelling_is_not_a_second_copy(self, tmp_path, runner):
+        import os
+        root = _tree(tmp_path, {'in/a': b'x', 'keep/b': b'y'})
+        if not os.path.exists(root + '/IN/a'):
+            pytest.skip('case-sensitive disk')
+        os.symlink(root + '/IN/a', root + '/keep/a')
+        self._apply(tmp_path, runner, root)
+        assert os.path.exists(root + '/in/a')
+
+    def test_trash_is_recognised_under_any_spelling(self, tmp_path, runner):
+        import os
+        root = _tree(tmp_path, {'in/a': b'x', '.trash/keep/a': b'x'})
+        self._apply(tmp_path, runner, root, '--trash-dir', './.trash')
+        assert os.path.exists(root + '/in/a')
+
+    def test_symlinked_trash_is_recognised(self, tmp_path, runner):
+        import os
+        root = _tree(tmp_path, {'in/a': b'x', 'bin/keep/a': b'x'})
+        os.symlink(root + '/bin', root + '/.trash')
+        self._apply(tmp_path, runner, root)
+        assert os.path.exists(root + '/in/a')
+
+
+class TestRefreshKeepsRows:
+
+    def _uris(self, conn):
+        return [u for (u,) in conn.execute('SELECT uri FROM files ORDER BY uri')]
+
+    def test_folder_differing_only_in_case_is_left_alone(self, tmp_path):
+        root = _tree(tmp_path, {'photos/a': b'a'})
+        conn = store.connect(str(tmp_path / 'i.db'), create=True)
+        other = f'file://{root}/PHOTOS/b'
+        store.FileMetaData(other, 'sha', f'{root}/PHOTOS/b').write(conn)
+        local.refresh(conn, root + '/photos')
+        assert other in self._uris(conn)
+
+    @pytest.mark.parametrize('locked', ['.', 'sub', 'sub/deeper'])
+    def test_unreadable_folder_is_not_gone(self, tmp_path, locked):
+        import os
+        root = _tree(tmp_path, {'a': b'a', 'sub/b': b'b', 'sub/deeper/c': b'c'})
+        conn = store.connect(str(tmp_path / 'i.db'), create=True)
+        local.refresh(conn, root)
+        before = self._uris(conn)
+        os.chmod(os.path.normpath(os.path.join(root, locked)), 0)
+        try:
+            local.refresh(conn, root)
+        finally:
+            os.chmod(os.path.normpath(os.path.join(root, locked)), 0o755)
+        assert self._uris(conn) == before
