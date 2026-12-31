@@ -1,3 +1,5 @@
+import subprocess
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -467,56 +469,66 @@ class TestDedup:
         assert sum(trashed) == 1  # stopped after exactly one
 
 
-MOUNTS = """/dev/sdb1 on /srv/files type ext4 (rw)
-/dev/disk3s1 on / (apfs, local, journaled)
-//me@nas.local/Photos on /Volumes/My Photos (smbfs, nodev)
-//10.0.0.1/Photos on /mnt/cifs type cifs (rw)
-nas:/export on /mnt/nfs type nfs4 (rw)
-"""
-
-
 class TestNetworkMounts:
 
-    @pytest.mark.parametrize('path, source', [
-        ('/srv/files/photos', None),
-        ('/mnt/cifs-not', None),
-        ('/Volumes/My Photos/2015', '//me@nas.local/Photos'),
-        ('/mnt/cifs', '//10.0.0.1/Photos'),
-        ('/mnt/nfs/x', 'nas:/export'),
+    @pytest.mark.parametrize('line, source', [
+        ('/dev/sdb1 100 50 50 50% /srv/files', None),
+        ('/dev/disk9s1 100 50 50 50% /Volumes/a:/b', None),
+        ('//me@nas.local/Photos 100 50 50 50% /Volumes/My Photos', '//me@nas.local/Photos'),
+        ('//10.0.0.1/Photos 100 50 50 50% /mnt/cifs', '//10.0.0.1/Photos'),
+        ('nas:/export 100 50 50 50% /mnt/nfs', 'nas:/export'),
     ])
-    def test_network_mount(self, path, source):
-        assert local.network_mount(path, MOUNTS) == source
+    def test_network_mount(self, line, source, monkeypatch):
+        df = subprocess.CompletedProcess([], 0, f'Filesystem 1024-blocks Used Available Capacity Mounted on\n{line}\n')
+        monkeypatch.setattr(local.subprocess, 'run', lambda *args, **kwargs: df)
+        assert local.network_mount('/x') == source
+
+    def test_real_df_accepts_a_local_path(self, tmp_path):
+        assert local.network_mount(str(tmp_path)) is None
 
     def test_network_files_need_a_flag_and_index_must_be_local(self, tmp_path, runner, monkeypatch):
         root = _tree(tmp_path, {'photos/a.txt': b'1'})
         db, remote = str(tmp_path / 'i.db'), root + '/photos'
-        monkeypatch.setattr(local, 'network_mount', lambda p, mounts: '//nas/x' if p.startswith(remote) else None)
+        monkeypatch.setattr(local, 'network_mount', lambda p: '//nas/x' if p.startswith(remote) else None)
         index = lambda *args: runner.invoke(local_cli, ['index', *args]).exit_code
         assert index('--dbpath', db, remote) != 0
         assert index('--allow-network', '--dbpath', db, remote) == 0
         assert index('--allow-network', '--dbpath', remote + '/i.db', remote) != 0
 
 
-class TestKeepOne:
+class TestRemovableSurvivors:
 
-    def _dedup(self, tmp_path, files, survivor, gone=()):
-        import os
-        root = os.path.realpath(_tree(tmp_path, files))
+    def _dedup(self, tmp_path, files, survivors, gone=()):
+        root = Path(_tree(tmp_path, files)).resolve()
         conn = store.connect(str(tmp_path / 'k.db'), create=True)
-        local.refresh(conn, root)
+        local.refresh(conn, str(root))
         for rel in gone:
-            os.remove(os.path.join(root, rel))
-        local.trash_dupes(conn, root, lambda rel: rel.startswith('in/'), survivor, keep_one=True, apply=True)
-        return sorted(os.path.relpath(p, root) for p in local.walk(root) if '.trash' not in p)
+            (root / rel).unlink()
+        local.trash_dupes(conn, str(root), lambda rel: rel.startswith('in/'),
+                          lambda rel: rel.startswith(survivors), apply=True)
+        return [rel for rel in sorted(files) if (root / rel).exists()]
 
     def test_keeps_one_copy(self, tmp_path):
         files = {'in/a': b'x', 'in/sub/a': b'x', 'in/b': b'y'}
-        assert self._dedup(tmp_path, files, lambda rel: False) == ['in/a', 'in/b']
+        assert self._dedup(tmp_path, files, 'in/') == ['in/a', 'in/b']
 
     def test_missing_copy_is_never_the_one_kept(self, tmp_path):
         files = {'in/a': b'x', 'in/sub/a': b'x'}
-        assert self._dedup(tmp_path, files, lambda rel: False, gone=['in/a']) == ['in/sub/a']
+        assert self._dedup(tmp_path, files, 'in/', gone=['in/a']) == ['in/sub/a']
 
     def test_unlisted_copy_outside_does_not_count(self, tmp_path):
         files = {'in/a': b'x', 'other/a': b'x', '2015/b': b'y', 'in/b': b'y'}
-        assert self._dedup(tmp_path, files, lambda rel: rel.startswith('2015/')) == ['2015/b', 'in/a', 'other/a']
+        assert self._dedup(tmp_path, files, ('2015/', 'in/')) == ['2015/b', 'in/a', 'other/a']
+
+    def test_root_may_be_a_symlink(self, tmp_path):
+        root, link = _tree(tmp_path, {'in/a': b'x', '2015/a': b'x'}), tmp_path / 'link'
+        link.symlink_to(root)
+        conn = store.connect(str(tmp_path / 'l.db'), create=True)
+        local.refresh(conn, str(link))
+        trashed = local.trash_dupes(conn, str(link), lambda rel: rel.startswith('in/'),
+                                    lambda rel: rel.startswith('2015/'))
+        assert len(trashed) == 1
+
+    def test_copy_outside_is_kept_over_a_removable_one(self, tmp_path):
+        files = {'in/a': b'x', '2015/summer/a': b'x'}
+        assert self._dedup(tmp_path, files, ('2015/', 'in/')) == ['2015/summer/a']

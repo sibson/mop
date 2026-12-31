@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-import hashlib, json, os, re, shutil, subprocess, sys
+import os, hashlib, shutil, subprocess, sys
 from datetime import datetime
 
 import click
@@ -19,68 +19,6 @@ def sha1(filename, num_blocks=128):
     return h.hexdigest()
 
 
-def network_mount(path, mounts):
-    path = os.path.realpath(path)
-    best = ('', '')
-    for line in mounts.splitlines():
-        source, _, rest = line.partition(' on ')
-        point = re.split(r' type | \(', rest)[0]
-        if (path == point or path.startswith(point.rstrip('/') + '/')) and len(point) > len(best[1]):
-            best = (source, point)
-    return best[0] if best[0].startswith('//') or ':/' in best[0] else None
-
-
-def require_local(dbpath, path, allow_network):
-    mounts = subprocess.run(['mount'], capture_output=True, text=True, check=True).stdout
-    for p, allowed in ((dbpath, False), (path, allow_network)):
-        source = network_mount(p, mounts) if p and not allowed else None
-        if source:
-            hint = '' if p == dbpath else ', or pass --allow-network'
-            raise click.ClickException(f'{p} is on a network mount ({source}): run mop on that host{hint}')
-
-
-allow_network_option = click.option('--allow-network', is_flag=True,
-                                    help='Work on files over a network mount (slow; the index must still be local)')
-
-
-def walk(path):
-    def unreadable(e):
-        click.echo(f'SKIP {e.filename}: {e}', err=True)
-    for dirpath, _, filenames in os.walk(path, onerror=unreadable):
-        for name in filenames:
-            yield os.path.abspath(os.path.join(dirpath, name))
-
-
-def refresh(conn, path):
-    path = os.path.abspath(path)
-    if not os.path.isdir(path):
-        raise click.ClickException(f'{path} is not a directory')
-    known = {uri: (size, json.loads(extra or '{}').get('mtime')) for uri, size, extra in conn.execute(
-        "SELECT uri, size, extra FROM files WHERE uri LIKE ? ESCAPE '\\'",
-        (store._like_prefix(f'file://{path}/'),))}
-    hashed = same = errored = 0
-    for fpath in walk(path):
-        uri = f'file://{fpath}'
-        try:
-            st = os.stat(fpath)
-            before = known.pop(uri, None)
-            if before == (st.st_size, st.st_mtime_ns):
-                same += 1
-                continue
-            sha, name = sha1(fpath), os.path.basename(fpath)
-            store.FileMetaData(uri, sha, fpath, fileName=name, size=st.st_size, mtime=st.st_mtime_ns).write(conn)
-            click.echo(f'{sha} {name}')
-            hashed += 1
-            if hashed % 500 == 0:
-                conn.commit()
-        except OSError as e:
-            errored += 1
-            click.echo(f'SKIP {fpath}: {e}', err=True)
-    conn.executemany('DELETE FROM files WHERE uri = ?', [(u,) for u in known])
-    conn.commit()
-    click.echo(f'index: {hashed} hashed, {same} unchanged, {len(known)} gone, {errored} unreadable', err=True)
-
-
 def fresh_sha1(path):
     try:
         return sha1(path)
@@ -88,51 +26,25 @@ def fresh_sha1(path):
         return None
 
 
-def trash_dupes(conn, root, removable, survivor, keep_one=False, apply=False, limit=0, trash_dir='.trash'):
-    trashed, freed, mismatch, nosurv = set(), 0, 0, 0
-    groups = conn.execute('SELECT sha1 FROM files WHERE sha1 != ? GROUP BY sha1 HAVING COUNT(*) > 1',
-                          (EMPTY_SHA1,)).fetchall()
-    for (sha,) in groups:
-        candidates, keepers = {}, {}
-        for uri, size in conn.execute('SELECT uri, size FROM files WHERE sha1 = ?', (sha,)):
-            p = os.path.realpath(uri.removeprefix('file://'))
-            rel = os.path.relpath(p, root)
-            if rel.split(os.sep)[0] == '..' or _under(rel, trash_dir) or not os.path.isfile(p):
-                continue
-            if removable(rel):
-                candidates[p] = (p, rel, size or 0)
-            elif survivor(rel):
-                keepers[p] = (p, rel, size or 0)
-        if not candidates or not (keepers or keep_one):
-            continue
-        ranked = sorted((keepers or candidates).values(), key=lambda k: (len(k[1]), k[1]))
-        kept = next((k for k in ranked if fresh_sha1(k[0]) == sha), None)
-        if kept is None:
-            nosurv += 1
-            continue
-        for p, rel, size in candidates.values():
-            if p == kept[0]:
-                continue
-            if fresh_sha1(p) != sha:
-                mismatch += 1
-                click.echo(f'MISMATCH (not trashing): {rel}', err=True)
-                continue
-            if apply:
-                try:
-                    _trash_move(root, trash_dir, p, rel)
-                except OSError as e:
-                    click.echo(f'ERROR {rel}: {e}', err=True)
-                    continue
-            click.echo(f'{"trashed" if apply else "would trash"}: {rel}')
-            trashed.add(p)
-            freed += size
-            if limit and len(trashed) >= limit:
-                break
-        if limit and len(trashed) >= limit:
-            break
-    click.echo(f'{"" if apply else "dry-run: "}{len(trashed)} confirmed ({freed / 1024**3:.2f} GB), '
-               f'{mismatch} mismatch, {nosurv} groups without a live survivor', err=True)
-    return trashed
+def network_mount(path):
+    df = subprocess.run(['df', '-P', os.path.abspath(path)], capture_output=True, text=True)
+    if df.returncode:
+        raise click.ClickException(df.stderr.strip())
+    source = df.stdout.splitlines()[-1].split()[0]
+    return source if source.startswith('//') or ':/' in source else None
+
+
+def require_local(path, allow_network, dbpath=None):
+    if dbpath and (source := network_mount(os.path.dirname(os.path.realpath(dbpath)))):
+        raise click.ClickException(f'{dbpath} is on a network mount ({source}): keep the index on a local disk')
+    if not allow_network and (source := network_mount(path)):
+        raise click.ClickException(f'{path} is on a network mount ({source}): '
+                                   'run mop on that host, or pass --allow-network')
+
+
+allow_network_option = click.option(
+    '--allow-network', is_flag=True,
+    help='Work on files over a network mount (slow; the index must still be local)')
 
 
 @click.group()
@@ -150,12 +62,55 @@ def sha1sum(path, recursive):
             print(f'{sha1(filename)}: {filename}')
 
 
+def refresh(conn, path):
+    path = os.path.abspath(path)
+    if not os.path.isdir(path):
+        raise click.ClickException(f'{path} is not a directory')
+    known = {uri: stamp for uri, *stamp in conn.execute(
+        "SELECT uri, size, json_extract(extra, '$.mtime') FROM files WHERE uri LIKE ? ESCAPE '\\'",
+        (store._like_prefix(f'file://{path}/'),))}
+
+    hashed = same = errored = 0
+
+    def skip(e, path=None):
+        nonlocal errored
+        errored += 1
+        click.echo(f'SKIP {path or e.filename}: {e}', err=True)
+
+    for dirpath, dirnames, filenames in os.walk(path, onerror=skip):
+        for filename in filenames:
+            fpath = os.path.join(dirpath, filename)
+            uri = f'file://{fpath}'
+            try:
+                st = os.stat(fpath)
+                if known.pop(uri, None) == [st.st_size, st.st_mtime_ns]:
+                    same += 1
+                    continue
+                sha = sha1(fpath)
+            except OSError as e:
+                skip(e, fpath)
+                continue
+
+            print(f'{sha} {filename}')
+            store.FileMetaData(uri, sha, fpath, fileName=filename,
+                               size=st.st_size, mtime=st.st_mtime_ns).write(conn)
+            conn.commit()
+            hashed += 1
+
+    # Gone means not seen in the walk. On a case-insensitive disk the old name
+    # still exists after a case-only rename, and dedup would count one file twice.
+    conn.executemany('DELETE FROM files WHERE uri = ?', [(uri,) for uri in known])
+    conn.commit()
+    click.echo(f'index: {hashed} hashed, {same} unchanged, {len(known)} gone, '
+               f'{errored} unreadable', err=True)
+
+
 @cli.command()
 @click.option('--dbpath', envvar='MOP_DB', default='.mop.db')
 @allow_network_option
 @click.argument('path')
 def index(dbpath, allow_network, path):
-    require_local(dbpath, path, allow_network)
+    require_local(path, allow_network, dbpath)
     refresh(store.connect(dbpath, create=True), path)
 
 
@@ -228,7 +183,7 @@ def trash(root, prune_prefix, trash_dir, dry_run, allow_network, paths):
         cut -f2 confirmed.tsv | ./local.py trash --root /srv/photos \\
             --prune-prefix incoming/ -
     """
-    require_local(None, root, allow_network)
+    require_local(root, allow_network)
     root = os.path.abspath(root)
     items = []
     for p in paths:
@@ -256,6 +211,57 @@ def trash(root, prune_prefix, trash_dir, dry_run, allow_network, paths):
                f'{moved} trashed, {skipped} skipped, {errored} errored', err=True)
 
 
+def trash_dupes(conn, root, removable, survivor, apply=False, limit=0, trash_dir='.trash'):
+    root = os.path.realpath(root)
+    groups = conn.execute(
+        'SELECT sha1 FROM files WHERE sha1 != ? GROUP BY sha1 HAVING COUNT(*) > 1',
+        (EMPTY_SHA1,)).fetchall()
+
+    trashed = set()
+    bytes_freed = mismatch = nosurv = 0
+    for (sha,) in groups:
+        if limit and len(trashed) >= limit:
+            break
+        copies = {}
+        for uri, size in conn.execute('SELECT uri, size FROM files WHERE sha1 = ?', (sha,)):
+            p = os.path.realpath(uri.removeprefix('file://'))
+            rel = os.path.relpath(p, root)
+            if rel.split(os.sep)[0] != '..' and not _under(rel, trash_dir) and os.path.isfile(p):
+                copies[rel] = (p, size or 0)
+        dupes = {rel for rel in copies if removable(rel)}
+        survivors = sorted(filter(survivor, copies), key=lambda rel: (rel in dupes, len(rel), rel))
+        if not dupes or not survivors:
+            continue
+
+        kept = next((rel for rel in survivors if fresh_sha1(copies[rel][0]) == sha), None)
+        if kept is None:
+            nosurv += 1
+            continue
+
+        for rel in sorted(dupes - {kept}):
+            if limit and len(trashed) >= limit:
+                break
+            p, size = copies[rel]
+            if fresh_sha1(p) != sha:
+                mismatch += 1
+                click.echo(f'MISMATCH (not trashing): {rel}', err=True)
+                continue
+            if apply:
+                try:
+                    _trash_move(root, trash_dir, p, rel)
+                except OSError as e:
+                    click.echo(f'ERROR {rel}: {e}', err=True)
+                    continue
+            click.echo(f'{"trashed" if apply else "would trash"}: {rel}')
+            trashed.add(p)
+            bytes_freed += size
+
+    click.echo(f'{"" if apply else "dry-run: "}{len(trashed)} confirmed '
+               f'({bytes_freed / 1024**3:.2f} GB), {mismatch} mismatch, '
+               f'{nosurv} groups without a live survivor', err=True)
+    return trashed
+
+
 @cli.command()
 @click.option('--dbpath', envvar='MOP_DB', required=True, type=click.Path(exists=True, dir_okay=False),
               help='Index used to find candidate duplicate groups')
@@ -275,12 +281,14 @@ def dedup(dbpath, root, prune_prefix, trash_dir, limit, apply, allow_network):
     sha1). Before removing anything, a fresh sha1 is recomputed from the current
     bytes of the removable copy and of a surviving copy OUTSIDE --prune-prefix;
     the removable is trashed only when both hashes match the index.
-    Stale index rows or changed files surface as mismatches and are never
-    removed. Dry run unless --apply.
+    A removable copy that changed since it was indexed is reported as a mismatch
+    and kept. Indexed files that no longer exist are ignored. Dry run unless
+    --apply.
     """
-    require_local(dbpath, root, allow_network)
-    trash_dupes(store.connect(dbpath), os.path.realpath(root),
-                removable=lambda rel: rel.startswith(prune_prefix), survivor=lambda rel: True,
+    require_local(root, allow_network, dbpath)
+    trash_dupes(store.connect(dbpath), root,
+                removable=lambda rel: rel.startswith(prune_prefix),
+                survivor=lambda rel: not rel.startswith(prune_prefix),
                 apply=apply, limit=limit, trash_dir=trash_dir)
 
 

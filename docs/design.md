@@ -85,8 +85,9 @@ Nothing in mop deletes data outright:
   back, auditable by reading the log.
 - `trash_dupes()` (behind `dedup`) re-hashes files fresh at removal time (never
   trusts the index alone) and only trashes a copy once a live survivor's hash
-  is confirmed to match. With `keep_one`, the survivor may be one of the
-  removable copies.
+  is confirmed to match. If a caller's rules let the same copy be both
+  removable and a survivor, one such copy stays; copies that may not be
+  removed are kept first.
   A stale index row or a changed file surfaces as a mismatch and is left
   alone.
 - `trash` moves exactly what it is given, without that check. Don't feed it
