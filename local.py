@@ -72,12 +72,12 @@ def refresh(conn, path):
 
     hashed = same = errored = 0
 
-    def skip(e, path=None):
+    def unreadable(e, where=None):
         nonlocal errored
         errored += 1
-        click.echo(f'SKIP {path or e.filename}: {e}', err=True)
+        click.echo(f'SKIP {where or e.filename}: {e}', err=True)
 
-    for dirpath, dirnames, filenames in os.walk(path, onerror=skip):
+    for dirpath, _, filenames in os.walk(path, onerror=unreadable):
         for filename in filenames:
             fpath = os.path.join(dirpath, filename)
             uri = f'file://{fpath}'
@@ -88,7 +88,7 @@ def refresh(conn, path):
                     continue
                 sha = sha1(fpath)
             except OSError as e:
-                skip(e, fpath)
+                unreadable(e, fpath)
                 continue
 
             print(f'{sha} {filename}')

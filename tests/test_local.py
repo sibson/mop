@@ -16,6 +16,9 @@ def runner():
     return CliRunner()
 
 
+PRUNE = ['--prune-prefix', 'incoming/old disk']
+
+
 class TestSha1sum:
 
     def test_sha1sum_command(self, capsys):
@@ -264,7 +267,7 @@ class TestDedup:
             '2015/photo.jpg': b'same-bytes',
             'incoming/old disk/photo.jpg': b'same-bytes',
         })
-        r = runner.invoke(local_cli, ['dedup', '--prune-prefix', 'incoming/old disk', '--dbpath', db, '--root', root, '--apply'])
+        r = runner.invoke(local_cli, ['dedup', *PRUNE, '--dbpath', db, '--root', root, '--apply'])
         assert r.exit_code == 0
         assert '1 confirmed' in r.output
         import os
@@ -277,7 +280,7 @@ class TestDedup:
             '2015/p.jpg': b'dup',
             'incoming/old disk/p.jpg': b'dup',
         })
-        r = runner.invoke(local_cli, ['dedup', '--prune-prefix', 'incoming/old disk', '--dbpath', db, '--root', root])
+        r = runner.invoke(local_cli, ['dedup', *PRUNE, '--dbpath', db, '--root', root])
         assert r.exit_code == 0
         assert 'would trash' in r.output
         import os
@@ -303,7 +306,7 @@ class TestDedup:
         import os
         with open(os.path.join(root, 'incoming/old disk/p.jpg'), 'wb') as fh:
             fh.write(b'TAMPERED-now-different')
-        r = runner.invoke(local_cli, ['dedup', '--prune-prefix', 'incoming/old disk', '--dbpath', db, '--root', root, '--apply'])
+        r = runner.invoke(local_cli, ['dedup', *PRUNE, '--dbpath', db, '--root', root, '--apply'])
         assert r.exit_code == 0
         assert 'MISMATCH' in r.output
         assert '1 mismatch' in r.output
@@ -315,7 +318,7 @@ class TestDedup:
             'incoming/old disk/a/p.jpg': b'dup',
             'incoming/old disk/b/p.jpg': b'dup',
         })
-        r = runner.invoke(local_cli, ['dedup', '--prune-prefix', 'incoming/old disk', '--dbpath', db, '--root', root, '--apply'])
+        r = runner.invoke(local_cli, ['dedup', *PRUNE, '--dbpath', db, '--root', root, '--apply'])
         assert r.exit_code == 0
         assert '0 confirmed' in r.output
         import os
@@ -327,7 +330,7 @@ class TestDedup:
             '.trash/2015/p.jpg': b'dup',
             'incoming/old disk/p.jpg': b'dup',
         })
-        r = runner.invoke(local_cli, ['dedup', '--prune-prefix', 'incoming/old disk', '--dbpath', db, '--root', root, '--apply'])
+        r = runner.invoke(local_cli, ['dedup', *PRUNE, '--dbpath', db, '--root', root, '--apply'])
         assert r.exit_code == 0
         assert '0 confirmed' in r.output
         import os
@@ -340,7 +343,7 @@ class TestDedup:
         os.symlink(os.path.join(root, 'incoming/old disk/a.jpg'), os.path.join(root, '2015/a.jpg'))
         db = str(tmp_path / 'idx.db')
         assert runner.invoke(local_cli, ['index', '--dbpath', db, root]).exit_code == 0
-        r = runner.invoke(local_cli, ['dedup', '--prune-prefix', 'incoming/old disk', '--dbpath', db, '--root', root, '--apply'])
+        r = runner.invoke(local_cli, ['dedup', *PRUNE, '--dbpath', db, '--root', root, '--apply'])
         assert r.exit_code == 0
         assert '0 confirmed' in r.output
         assert os.path.exists(os.path.join(root, 'incoming/old disk/a.jpg'))
@@ -354,7 +357,7 @@ class TestDedup:
         db = str(tmp_path / 'idx.db')
         assert runner.invoke(local_cli, ['index', '--dbpath', db, root]).exit_code == 0
         assert runner.invoke(local_cli, ['index', '--dbpath', db, str(other)]).exit_code == 0
-        r = runner.invoke(local_cli, ['dedup', '--prune-prefix', 'incoming/old disk', '--dbpath', db, '--root', root, '--apply'])
+        r = runner.invoke(local_cli, ['dedup', *PRUNE, '--dbpath', db, '--root', root, '--apply'])
         assert r.exit_code == 0
         assert '0 confirmed' in r.output
         assert os.path.exists(os.path.join(root, 'incoming/old disk/a.jpg'))
@@ -366,7 +369,7 @@ class TestDedup:
             '2016/a.jpg': b'v2',
             'incoming/old disk/a.jpg': b'v2',
         })
-        r = runner.invoke(local_cli, ['dedup', '--prune-prefix', 'incoming/old disk', '--dbpath', db, '--root', root, '--apply'])
+        r = runner.invoke(local_cli, ['dedup', *PRUNE, '--dbpath', db, '--root', root, '--apply'])
         assert r.exit_code == 0
         assert 'ERROR' in r.output
         assert open(os.path.join(root, '.trash/incoming/old disk/a.jpg'), 'rb').read() == b'v1-only-copy'
@@ -385,7 +388,7 @@ class TestDedup:
                 raise KeyboardInterrupt
             return real(s, d)
         monkeypatch.setattr(local.shutil, 'move', move)
-        runner.invoke(local_cli, ['dedup', '--prune-prefix', 'incoming/old disk', '--dbpath', db, '--root', root, '--apply'])
+        runner.invoke(local_cli, ['dedup', *PRUNE, '--dbpath', db, '--root', root, '--apply'])
         log = open(os.path.join(root, '.trash/trashed.log')).read().splitlines()
         assert len(log) == 1
 
@@ -409,7 +412,7 @@ class TestDedup:
     def test_missing_db_is_an_error(self, tmp_path, runner):
         import os
         root = _tree(tmp_path, {'a': b'a'})
-        r = runner.invoke(local_cli, ['dedup', '--prune-prefix', 'incoming/old disk', '--dbpath', str(tmp_path / 'typo.db'),
+        r = runner.invoke(local_cli, ['dedup', *PRUNE, '--dbpath', str(tmp_path / 'typo.db'),
                                       '--root', root])
         assert r.exit_code != 0
         assert not os.path.exists(tmp_path / 'typo.db')
@@ -448,7 +451,7 @@ class TestDedup:
             'bin/old/2015/p.jpg': b'dup',
             'incoming/old disk/p.jpg': b'dup',
         })
-        r = runner.invoke(local_cli, ['dedup', '--prune-prefix', 'incoming/old disk', '--dbpath', db, '--root', root,
+        r = runner.invoke(local_cli, ['dedup', *PRUNE, '--dbpath', db, '--root', root,
                                       '--trash-dir', 'bin/old', '--apply'])
         assert r.exit_code == 0
         assert '0 confirmed' in r.output
@@ -460,7 +463,7 @@ class TestDedup:
             '2015/b.jpg': b'bbb', 'incoming/old disk/b.jpg': b'bbb',
         })
         r = runner.invoke(local_cli,
-                          ['dedup', '--prune-prefix', 'incoming/old disk', '--dbpath', db, '--root', root, '--apply', '--limit', '1'])
+                          ['dedup', *PRUNE, '--dbpath', db, '--root', root, '--apply', '--limit', '1'])
         assert r.exit_code == 0
         assert '1 confirmed' in r.output
         import os
