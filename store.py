@@ -13,6 +13,12 @@ CREATE TABLE IF NOT EXISTS files (
     extra TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_files_sha1 ON files(sha1);
+CREATE TABLE IF NOT EXISTS photos (
+    sha1        TEXT PRIMARY KEY,
+    width       INTEGER,
+    height      INTEGER,
+    fingerprint TEXT
+);
 """
 
 
@@ -142,6 +148,7 @@ def rm(dbpath):
 def truncate(dbpath):
     conn = connect(dbpath, create=True)
     conn.execute('DELETE FROM files')
+    conn.execute('DELETE FROM photos')
     conn.commit()
     conn.close()
 
@@ -240,6 +247,8 @@ def merge(target, source):
         conn.execute(
             'INSERT OR IGNORE INTO main.files(uri, sha1, path, size, extra) '
             'SELECT uri, sha1, path, size, extra FROM src.files')
+        if conn.execute("SELECT 1 FROM src.sqlite_master WHERE name = 'photos'").fetchone():
+            conn.execute('INSERT OR IGNORE INTO main.photos SELECT * FROM src.photos')
         # commit before DETACH: an attached WAL-mode source holds a read lock
         # for the open transaction, and DETACH fails while it is held.
         conn.commit()

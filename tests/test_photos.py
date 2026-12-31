@@ -1,0 +1,258 @@
+import json
+import os
+import random
+
+import pytest
+from click.testing import CliRunner
+from PIL import ExifTags, Image
+
+import local
+import photos
+import store
+from store import cli as store_cli
+
+
+def picture(seed=1, size=(800, 600)):
+    r = random.Random(seed)
+    return Image.frombytes('RGB', (16, 12), r.randbytes(16 * 12 * 3)).resize(size, Image.Resampling.BICUBIC)
+
+
+@pytest.fixture
+def folder(tmp_path):
+    path = tmp_path / 'photos'
+    path.mkdir()
+    return path
+
+
+@pytest.fixture
+def db(tmp_path):
+    return str(tmp_path / 'photos.db')
+
+
+def index(folder, db):
+    result = CliRunner().invoke(local.cli, ['index', '--dbpath', db, str(folder)])
+    assert result.exit_code == 0, result.output
+    return result
+
+
+def similar(db, *args):
+    result = CliRunner().invoke(local.cli, ['similar', '--dbpath', db, *args])
+    assert result.exit_code == 0, result.output
+    return [line.split('\t') for line in result.stdout.splitlines()]
+
+
+def names(rows):
+    return {tuple(os.path.basename(p) for p in row[5:7]) for row in rows}
+
+
+def photo_rows(db):
+    return {os.path.basename(path): tuple(row) for path, *row in store.connect(db).execute(
+        'SELECT path, width, height, fingerprint FROM files JOIN photos USING (sha1)')}
+
+
+class TestSimilar:
+
+    def test_reports_the_smaller_copy_first(self, folder, db):
+        img = picture()
+        img.save(folder / 'a.jpg')
+        img.resize((240, 180)).save(folder / 'b.jpg', quality=60)
+        picture(2).save(folder / 'other.jpg')
+        index(folder, db)
+        [(bits, match, size, relation, other_size, path, other)] = similar(db)
+        assert int(bits) <= 11 and float(match) >= 0.95
+        assert (size, relation, other_size) == ('240x180', '<', '800x600')
+        assert (path, other) == (str(folder / 'b.jpg'), str(folder / 'a.jpg'))
+
+    def test_json_has_the_same_pair(self, folder, db):
+        img = picture()
+        img.save(folder / 'a.jpg')
+        img.save(folder / 'a.png')
+        index(folder, db)
+        result = CliRunner().invoke(local.cli, ['similar', '--dbpath', db, '--json'])
+        pair = json.loads(result.stdout)
+        assert pair['same_size'] and pair['turned'] == 0
+        assert {pair['smaller']['path'], pair['larger']['path']} == {
+            str(folder / 'a.jpg'), str(folder / 'a.png')}
+
+    @pytest.mark.parametrize('degrees', [90, 180, 270])
+    def test_finds_a_sideways_copy(self, folder, db, degrees):
+        img = picture()
+        img.save(folder / 'a.png')
+        img.resize((400, 300)).rotate(degrees, expand=True).save(folder / 'turned.png')
+        index(folder, db)
+        assert names(similar(db)) == {('turned.png', 'a.png')}
+
+    def test_second_check_rejects_a_candidate(self, folder, db):
+        img = picture()
+        img.save(folder / 'a.png')
+        img.resize((400, 300)).save(folder / 'b.png')
+        index(folder, db)
+        picture(2).save(folder / 'b.png')
+        assert similar(db) == []
+        assert [row[1] for row in similar(db, '--min-match', '0')] == ['-']
+
+    def test_a_missing_photo_is_skipped(self, folder, db):
+        img = picture()
+        for name in ('a.png', 'b.jpg', 'c.jpg'):
+            img.save(folder / name, quality=80 if name == 'b.jpg' else 90)
+        index(folder, db)
+        os.remove(folder / 'a.png')
+        assert {frozenset(pair) for pair in names(similar(db))} == {frozenset({'b.jpg', 'c.jpg'})}
+
+    def test_prefixes(self, folder, db):
+        img = picture()
+        for sub, size in (('old', 800), ('new', 400), ('.trash', 200)):
+            (folder / sub).mkdir()
+            img.resize((size, size * 3 // 4)).save(folder / sub / f'{size}.jpg')
+        index(folder, db)
+        assert len(similar(db)) == 3
+        assert names(similar(db, '--exclude-prefix', f'{folder}/.trash/')) == {('400.jpg', '800.jpg')}
+        assert names(similar(db, '--filter-prefix', f'{folder}/old/')) == {
+            ('400.jpg', '800.jpg'), ('200.jpg', '800.jpg')}
+
+    def test_an_exact_copy_is_shown_under_the_filtered_path(self, folder, db):
+        img = picture()
+        for sub in ('a', 'b'):
+            (folder / sub).mkdir()
+            img.save(folder / sub / 'same.jpg')
+        img.resize((400, 300)).save(folder / 'a' / 'small.jpg')
+        index(folder, db)
+        [row] = similar(db, '--filter-prefix', f'{folder}/b/')
+        assert row[5:7] == [f'{folder}/a/small.jpg', f'{folder}/b/same.jpg']
+
+    def test_an_index_without_fingerprints_says_so(self, db):
+        conn = store.connect(db, create=True)
+        conn.execute('DROP TABLE photos')
+        result = CliRunner().invoke(local.cli, ['similar', '--dbpath', db])
+        assert result.exit_code == 1
+        assert 'no fingerprints in this index' in result.output
+
+
+class TestIndexFingerprints:
+
+    def test_an_existing_index_gains_them_without_hashing(self, folder, db, monkeypatch):
+        picture().save(folder / 'a.jpg')
+        index(folder, db)
+        conn = store.connect(db)
+        conn.execute('DROP TABLE photos')
+        conn.commit()
+        monkeypatch.setattr(local, 'sha1', None)
+        assert '0 hashed, 1 unchanged' in index(folder, db).stderr
+        assert photo_rows(db)['a.jpg'][2]
+
+    def test_each_content_is_decoded_once(self, folder, db, monkeypatch):
+        picture().save(folder / 'a.jpg')
+        picture().save(folder / 'video.jpg')
+        (folder / 'copy.jpg').write_bytes((folder / 'a.jpg').read_bytes())
+        (folder / 'video.jpg').write_bytes(b'\0\0\0\x14ftypqt  ')
+        assert '2 fingerprinted' in index(folder, db).stderr
+        os.rename(folder / 'a.jpg', folder / 'moved.jpg')
+        monkeypatch.setattr(photos, 'fingerprint', None)
+        assert '0 fingerprinted' in index(folder, db).stderr
+
+    def test_a_changed_photo_gets_a_new_one(self, folder, db):
+        picture().save(folder / 'a.jpg')
+        index(folder, db)
+        before = photo_rows(db)['a.jpg']
+        picture(2, (400, 300)).save(folder / 'a.jpg')
+        index(folder, db)
+        after = photo_rows(db)['a.jpg']
+        assert after[:2] == (400, 300)
+        assert after[2] != before[2]
+
+    def test_exif_rotation_is_applied(self, folder, db):
+        img = picture()
+        img.save(folder / 'a.png')
+        exif = Image.Exif()
+        exif[ExifTags.Base.Orientation] = 6
+        img.rotate(90, expand=True).save(folder / 'exif.png', exif=exif)
+        index(folder, db)
+        rows = photo_rows(db)
+        assert rows['exif.png'] == rows['a.png']
+
+    def test_a_nearly_blank_photo_has_a_size_but_no_fingerprint(self, folder, db):
+        Image.effect_noise((300, 200), 3).save(folder / 'dark.png')
+        index(folder, db)
+        assert photo_rows(db)['dark.png'] == (300, 200, None)
+
+    def test_damaged_photos_are_named_and_the_rest_indexed(self, folder, db):
+        picture().save(folder / 'whole.jpg')
+        data = (folder / 'whole.jpg').read_bytes()
+        (folder / 'cut.jpg').write_bytes(data[:len(data) // 2])
+        (folder / 'empty.jpg').write_bytes(b'')
+        result = index(folder, db)
+        for name in ('cut.jpg', 'empty.jpg'):
+            assert f'NOT A READABLE PHOTO {folder}/{name}' in result.stderr
+            assert photo_rows(db)[name] == (None, None, None)
+        assert photo_rows(db)['whole.jpg'][2]
+
+    def test_a_huge_photo_does_not_stop_the_index(self, folder, db, monkeypatch):
+        monkeypatch.setattr(Image, 'MAX_IMAGE_PIXELS', 100)
+        picture().save(folder / 'huge.jpg')
+        assert 'NOT A READABLE PHOTO' in index(folder, db).stderr
+
+    def test_a_read_error_is_tried_again_next_time(self, folder, db, monkeypatch):
+        picture().save(folder / 'a.jpg')
+
+        def fail(path):
+            raise OSError(5, 'Input/output error', path)
+        with monkeypatch.context() as m:
+            m.setattr(photos, 'fingerprint', fail)
+            assert '1 unreadable' in index(folder, db).stderr
+        index(folder, db)
+        assert photo_rows(db)['a.jpg'][2]
+
+
+class TestCandidates:
+
+    @pytest.mark.parametrize('limit', [0, 5, 11, 30])
+    def test_finds_every_pair_a_full_comparison_finds(self, limit):
+        r = random.Random(limit)
+        prints = {}
+        for i in range(60):
+            base = r.getrandbits(photos.BITS)
+            prints[f'{i}a'] = base
+            for bit in r.sample(range(photos.BITS), r.randrange(40)):
+                base ^= 1 << bit
+            prints[f'{i}b'] = r.choice(photos.turns(base))
+        expected = {(a, b) for a in prints for b in prints if a < b and min(
+            (turned ^ prints[b]).bit_count() for turned in photos.turns(prints[a])) <= limit}
+        assert expected or limit == 0
+        assert {(a, b) for a, b, *_ in photos.candidates(prints, limit)} == expected
+
+    def test_four_quarter_turns_come_back_to_the_start(self):
+        fingerprint = random.Random(1).getrandbits(photos.BITS)
+        assert photos.quarter_turn(photos.turns(fingerprint)[-1]) == fingerprint
+
+
+class TestStore:
+
+    def _with_photo(self, seed, name, sha):
+        path = seed(name, [(f'file:///{sha}.jpg', sha, f'/{sha}.jpg')])
+        conn = store.connect(path)
+        conn.execute('INSERT INTO photos VALUES (?, 4, 3, ?)', (sha, 'f' * 32))
+        conn.commit()
+        conn.close()
+        return path
+
+    def test_merge_copies_fingerprints(self, seed):
+        target = self._with_photo(seed, 't.db', 'one')
+        source = self._with_photo(seed, 's.db', 'two')
+        assert CliRunner().invoke(store_cli, ['merge', target, source]).exit_code == 0
+        assert set(photo_rows(target)) == {'one.jpg', 'two.jpg'}
+
+    def test_merge_takes_a_source_from_before_fingerprints(self, seed):
+        target = self._with_photo(seed, 't.db', 'one')
+        source = self._with_photo(seed, 's.db', 'two')
+        conn = store.connect(source)
+        conn.execute('DROP TABLE photos')
+        conn.commit()
+        conn.close()
+        result = CliRunner().invoke(store_cli, ['merge', target, source])
+        assert result.exit_code == 0, result.output
+        assert set(photo_rows(target)) == {'one.jpg'}
+
+    def test_truncate_drops_fingerprints(self, seed):
+        path = self._with_photo(seed, 't.db', 'one')
+        CliRunner().invoke(store_cli, ['truncate', path])
+        assert store.connect(path).execute('SELECT COUNT(*) FROM photos').fetchone() == (0,)

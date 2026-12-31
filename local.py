@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 
-import os, hashlib, shutil, subprocess, sys
+import json, os, hashlib, shutil, subprocess, sys
 from datetime import datetime
 from pathlib import Path
 
 import click
 
+import photos
 import store
 
 
@@ -63,15 +64,28 @@ def sha1sum(path, recursive):
             print(f'{sha1(filename)}: {filename}')
 
 
+def write_photo(conn, sha, path):
+    try:
+        width, height, fingerprint = photos.fingerprint(path)
+    except Exception as e:
+        if getattr(e, 'errno', None):
+            raise
+        click.echo(f'NOT A READABLE PHOTO {path}: {e}', err=True)
+        width = height = fingerprint = None
+    conn.execute('INSERT OR REPLACE INTO photos VALUES(?, ?, ?, ?)', (sha, width, height, fingerprint))
+    conn.commit()
+
+
 def refresh(conn, path):
     path = os.path.abspath(path)
     if not os.path.isdir(path):
         raise click.ClickException(f'{path} is not a directory')
     known = {uri: stamp for uri, *stamp in conn.execute(
-        "SELECT uri, size, json_extract(extra, '$.mtime') FROM files WHERE substr(uri, 1, length(?1)) = ?1",
+        "SELECT uri, size, json_extract(extra, '$.mtime'), sha1 FROM files WHERE substr(uri, 1, length(?1)) = ?1",
         (f'file://{path}/',))}
 
-    hashed = same = 0
+    printed = {sha for (sha,) in conn.execute('SELECT sha1 FROM photos')}
+    hashed = same = fingerprinted = 0
     errored = []
 
     def unreadable(e, where=None):
@@ -85,19 +99,22 @@ def refresh(conn, path):
             uri = f'file://{fpath}'
             try:
                 st = os.stat(fpath)
-                if known.pop(uri, None) == [st.st_size, st.st_mtime_ns]:
+                size, mtime, sha = known.pop(uri, (None, None, None))
+                if [size, mtime] == [st.st_size, st.st_mtime_ns]:
                     same += 1
-                    continue
-                sha = sha1(fpath)
+                else:
+                    sha = sha1(fpath)
+                    print(f'{sha} {filename}')
+                    store.FileMetaData(uri, sha, fpath, fileName=filename,
+                                       size=st.st_size, mtime=st.st_mtime_ns).write(conn)
+                    conn.commit()
+                    hashed += 1
+                if sha not in printed and filename.lower().endswith(photos.SUFFIXES):
+                    write_photo(conn, sha, fpath)
+                    printed.add(sha)
+                    fingerprinted += 1
             except OSError as e:
                 unreadable(e, fpath)
-                continue
-
-            print(f'{sha} {filename}')
-            store.FileMetaData(uri, sha, fpath, fileName=filename,
-                               size=st.st_size, mtime=st.st_mtime_ns).write(conn)
-            conn.commit()
-            hashed += 1
 
     # Gone means not seen in the walk. On a case-insensitive disk the old name
     # still exists after a case-only rename, and dedup would count one file twice.
@@ -106,7 +123,7 @@ def refresh(conn, path):
     conn.executemany('DELETE FROM files WHERE uri = ?', [(uri,) for uri in gone])
     conn.commit()
     click.echo(f'index: {hashed} hashed, {same} unchanged, {len(gone)} gone, '
-               f'{len(errored)} unreadable', err=True)
+               f'{len(errored)} unreadable, {fingerprinted} fingerprinted', err=True)
 
 
 @cli.command()
@@ -116,6 +133,78 @@ def refresh(conn, path):
 def index(dbpath, allow_network, path):
     require_local(path, allow_network, dbpath)
     refresh(store.connect(dbpath, create=True), path)
+
+
+def load_photos(conn, filter_prefix, exclude_prefixes):
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'photos'").fetchone():
+        raise click.ClickException('no fingerprints in this index: run `local.py index` on it first')
+    found = {}
+    for sha, *photo in conn.execute(
+            'SELECT sha1, path, width, height, fingerprint FROM photos JOIN files USING (sha1) '
+            "WHERE fingerprint IS NOT NULL AND uri LIKE 'file://%' ORDER BY path"):
+        path = photo[0]
+        if path.startswith(exclude_prefixes):
+            continue
+        if sha not in found or path.startswith(filter_prefix) > found[sha][0].startswith(filter_prefix):
+            found[sha] = photo
+    return found
+
+
+def grey_match(path, other, turn):
+    try:
+        return round(photos.match(path, other, turn), 3)
+    except (OSError, ValueError) as e:
+        click.echo(f'SKIP {path} and {other}: {e}', err=True)
+        return None
+
+
+def pair_line(small, large, bits, match, turn, as_json):
+    (path, width, height), (other, other_width, other_height) = small, large
+    same_size = width * height == other_width * other_height
+    if as_json:
+        return json.dumps({
+            'bits': bits, 'match': match, 'turned': turn * 90, 'same_size': same_size,
+            'smaller': {'path': path, 'width': width, 'height': height},
+            'larger': {'path': other, 'width': other_width, 'height': other_height}})
+    return '\t'.join([str(bits), '-' if match is None else str(match), f'{width}x{height}',
+                      '=' if same_size else '<', f'{other_width}x{other_height}', path, other])
+
+
+@cli.command()
+@click.option('--dbpath', envvar='MOP_DB', required=True, type=click.Path(exists=True, dir_okay=False))
+@click.option('--filter-prefix', default='',
+              help='Only report pairs where a path starts with this')
+@click.option('--exclude-prefix', multiple=True,
+              help='Ignore photos whose path starts with this, e.g. /srv/photos/.trash/ (repeatable)')
+@click.option('--max-bits', type=click.IntRange(0, photos.BITS - 1), default=11, show_default=True,
+              help='Largest difference between two fingerprints, out of 128 bits')
+@click.option('--min-match', type=click.FloatRange(0, 1), default=0.95, show_default=True,
+              help='Lowest correlation between small grey copies; 0 skips this check and reads no photos')
+@click.option('--json', 'as_json', is_flag=True, help='One JSON object per line')
+def similar(dbpath, filter_prefix, exclude_prefix, max_bits, min_match, as_json):
+    """List pairs of similar photos, the smaller first. Moves nothing.
+
+    Columns: bits that differ, match, size, '<' or '=' (same number of pixels),
+    size, path, path. Exact copies count as one photo, shown under one path.
+    """
+    found = load_photos(store.connect(dbpath), filter_prefix, exclude_prefix)
+    wanted = {sha for sha, photo in found.items() if photo[0].startswith(filter_prefix)}
+    prints = {sha: int(photo[3], 16) for sha, photo in found.items()}
+
+    checked = pairs = 0
+    for a, b, bits, turn in photos.candidates(prints, max_bits):
+        if a not in wanted and b not in wanted:
+            continue
+        checked += 1
+        match = None
+        if min_match:
+            match = grey_match(found[a][0], found[b][0], turn)
+            if match is None or match < min_match:
+                continue
+        small, large = sorted((found[a][:3], found[b][:3]), key=lambda photo: photo[1] * photo[2])
+        click.echo(pair_line(small, large, bits, match, turn, as_json))
+        pairs += 1
+    click.echo(f'similar: {len(found)} photos, {checked} candidates, {pairs} pairs', err=True)
 
 
 # ---------------------------------------------------------------------------
