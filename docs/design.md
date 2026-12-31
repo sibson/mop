@@ -69,7 +69,7 @@ Rationale:
 ```sql
 CREATE TABLE photos (
     sha1        TEXT PRIMARY KEY,  -- same as files.sha1
-    width       INTEGER,           -- pixels, after EXIF rotation
+    width       INTEGER,           -- pixels, after rotation; 0 if unreadable
     height      INTEGER,
     fingerprint TEXT               -- 128 bits as hex
 );
@@ -79,8 +79,12 @@ CREATE TABLE photos (
   file keeps its own. Rows stay when their files go, because a move looks like
   one file going and another arriving.
 - No row means the photo has not been tried. A row without a fingerprint means
-  it is nearly blank or, with no size either, unreadable; neither is tried
-  again. A disk error stores no row, so the next run tries again.
+  it is nearly blank or, with a size of 0, unreadable; neither is tried again.
+  A disk error stores no row, so the next run tries again.
+- A NULL width was written before HEIC support, when a HEIC named `.jpg` was
+  unreadable. `index` tries those photos once more.
+- After adding another format, `DELETE FROM photos WHERE width = 0` makes
+  `index` try the unreadable files again.
 - Changing how fingerprints are made means emptying `photos`: `index` never
   recomputes a row that exists.
 

@@ -61,6 +61,12 @@ def photo_rows(db):
         'SELECT path, width, height, fingerprint FROM files JOIN photos USING (sha1)')}
 
 
+def before_heic(db):
+    conn = store.connect(db)
+    conn.execute('UPDATE photos SET width = NULL, height = NULL WHERE width = 0')
+    conn.commit()
+
+
 class TestSimilar:
 
     def test_reports_the_smaller_copy_first(self, folder, db):
@@ -248,7 +254,7 @@ class TestIndexFingerprints:
         result = index(folder, db)
         for name in ('cut.jpg', 'empty.jpg'):
             assert f'SKIP {folder}/{name}: not a readable photo' in result.stderr
-            assert photo_rows(db)[name] == (None, None, None)
+            assert photo_rows(db)[name] == (0, 0, None)
         assert photo_rows(db)['whole.jpg'][2]
 
     def test_postscript_named_jpg_never_reaches_ghostscript(self, folder, db, monkeypatch):
@@ -269,7 +275,7 @@ class TestIndexFingerprints:
         monkeypatch.setattr(photos, 'MAX_BYTES', 100)
         monkeypatch.setattr(photos.Path, 'read_bytes', None)
         assert 'file too large' in index(folder, db).stderr
-        assert photo_rows(db)['video.jpg'] == (None, None, None)
+        assert photo_rows(db)['video.jpg'] == (0, 0, None)
 
     def test_a_huge_photo_does_not_stop_the_index(self, folder, db, monkeypatch):
         monkeypatch.setattr(Image, 'MAX_IMAGE_PIXELS', 100)
@@ -366,7 +372,7 @@ class TestHeic:
         assert f'SKIP {folder}/cut.heic: not a readable photo: file is cut short' in stderr
         assert f'SKIP {folder}/empty.heic: not a readable photo' in stderr
         rows = photo_rows(db)
-        assert rows['cut.heic'] == rows['empty.heic'] == (None, None, None)
+        assert rows['cut.heic'] == rows['empty.heic'] == (0, 0, None)
         assert rows['whole.heic'][2]
         assert 'SKIP' not in index(folder, db).stderr
 
@@ -376,13 +382,25 @@ class TestHeic:
         monkeypatch.setattr(photos, 'SUFFIXES', ('.jpg',))
         monkeypatch.setattr(photos, 'FORMATS', ('JPEG',))
         index(folder, db)
-        assert photo_rows(db)['named.jpg'] == (None, None, None)
-        store.connect(db).execute('PRAGMA user_version = 0')
+        assert photo_rows(db)['named.jpg'] == (0, 0, None)
+        before_heic(db)
         monkeypatch.undo()
         monkeypatch.setattr(local, 'sha1', None)
         assert '0 hashed, 3 unchanged, 0 gone, 0 unreadable, 2 fingerprinted' in index(folder, db).stderr
         assert all(row[2] for row in photo_rows(db).values())
         assert '0 fingerprinted' in index(folder, db).stderr
+
+    def test_an_older_index_merged_in_later_gains_them_too(self, folder, db, tmp_path, monkeypatch):
+        index(folder, db)
+        picture().save(folder / 'named.jpg', format='HEIF')
+        older = str(tmp_path / 'older.db')
+        monkeypatch.setattr(photos, 'FORMATS', ('JPEG',))
+        index(folder, older)
+        before_heic(older)
+        monkeypatch.undo()
+        assert CliRunner().invoke(store_cli, ['merge', db, older]).exit_code == 0
+        assert '1 fingerprinted' in index(folder, db).stderr
+        assert photo_rows(db)['named.jpg'][2]
 
 
 class TestCandidates:

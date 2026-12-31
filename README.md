@@ -153,7 +153,7 @@ CREATE INDEX idx_files_sha1 ON files(sha1);
 
 CREATE TABLE photos (
     sha1        TEXT PRIMARY KEY,  -- same as files.sha1
-    width       INTEGER,           -- pixels, after rotation
+    width       INTEGER,           -- pixels, after rotation; 0 if unreadable
     height      INTEGER,
     fingerprint TEXT               -- 128 bits as hex; NULL if nearly blank or unreadable
 );

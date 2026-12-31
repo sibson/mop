@@ -69,17 +69,9 @@ def write_photo(conn, sha, path):
         width, height, fingerprint = photos.fingerprint(path)
     except ValueError as e:
         click.echo(f'SKIP {path}: {e}', err=True)
-        width = height = fingerprint = None
+        width, height, fingerprint = 0, 0, None
     conn.execute('INSERT OR REPLACE INTO photos VALUES(?, ?, ?, ?)', (sha, width, height, fingerprint))
     conn.commit()
-
-
-def retry_unreadable(conn):
-    [version] = conn.execute('PRAGMA user_version').fetchone()
-    if version < photos.FORMATS_VERSION:
-        conn.execute('DELETE FROM photos WHERE width IS NULL')
-        conn.execute(f'PRAGMA user_version = {photos.FORMATS_VERSION}')
-        conn.commit()
 
 
 def refresh(conn, path):
@@ -91,8 +83,7 @@ def refresh(conn, path):
         (f'file://{path}/',))}
 
     conn.executescript(store.SCHEMA)
-    retry_unreadable(conn)
-    printed = {sha for (sha,) in conn.execute('SELECT sha1 FROM photos')}
+    printed = {sha for (sha,) in conn.execute('SELECT sha1 FROM photos WHERE width IS NOT NULL')}
     hashed = same = fingerprinted = 0
     errored = []
 

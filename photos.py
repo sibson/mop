@@ -10,7 +10,6 @@ pillow_heif.register_heif_opener()
 
 SUFFIXES = ('.jpg', '.jpeg', '.png', '.gif', '.tif', '.tiff', '.bmp', '.heic', '.heif')
 FORMATS = ('JPEG', 'PNG', 'GIF', 'TIFF', 'BMP', 'WEBP', 'HEIF')
-FORMATS_VERSION = 1
 EXIF_BLOCKS = ('exif', 'Raw profile type exif')
 MAX_BYTES = 2 ** 29
 BITS = 128
