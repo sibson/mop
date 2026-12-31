@@ -263,6 +263,13 @@ class TestIndexFingerprints:
         index(folder, db)
         assert photo_rows(db)['a.jpg'][2]
 
+    def test_a_huge_file_is_not_read(self, folder, db, monkeypatch):
+        picture().save(folder / 'video.jpg')
+        monkeypatch.setattr(photos, 'MAX_BYTES', 100)
+        monkeypatch.setattr(photos.Path, 'read_bytes', None)
+        assert 'file too large' in index(folder, db).stderr
+        assert photo_rows(db)['video.jpg'] == (None, None, None)
+
     def test_a_huge_photo_does_not_stop_the_index(self, folder, db, monkeypatch):
         monkeypatch.setattr(Image, 'MAX_IMAGE_PIXELS', 100)
         picture().save(folder / 'huge.jpg')

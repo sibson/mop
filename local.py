@@ -189,9 +189,10 @@ def similar(dbpath, filter_prefix, exclude_prefix, max_bits, min_match, as_json,
     """
     require_local(dbpath, True, dbpath)
     found = load_photos(store.connect(dbpath), filter_prefix, exclude_prefix)
-    folder = os.path.commonpath([os.path.dirname(photo[0]) for photo in found.values()] or ['/'])
-    if min_match and os.path.isdir(folder):
-        require_local(folder, allow_network)
+    if min_match and found:
+        folder = os.path.commonpath([os.path.dirname(photo[0]) for photo in found.values()])
+        if os.path.isdir(folder):
+            require_local(folder, allow_network)
     wanted = {sha for sha, photo in found.items() if photo[0].startswith(filter_prefix)}
     prints = {sha: int(photo[3], 16) for sha, photo in found.items()}
 

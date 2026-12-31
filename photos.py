@@ -7,12 +7,15 @@ from PIL import ExifTags, Image, ImageOps, ImageStat, UnidentifiedImageError
 
 SUFFIXES = ('.jpg', '.jpeg', '.png', '.gif', '.tif', '.tiff', '.bmp')
 FORMATS = ('JPEG', 'PNG', 'GIF', 'TIFF', 'BMP', 'WEBP')
+MAX_BYTES = 2 ** 29
 BITS = 128
 MIN_CONTRAST = 4
 SAME_GREY = 1
 
 
 def shrink(path, side):
+    if Path(path).stat().st_size > MAX_BYTES:
+        raise ValueError('not a readable photo: file too large')
     data = Path(path).read_bytes()
     try:
         with Image.open(io.BytesIO(data), formats=FORMATS) as img:
