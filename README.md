@@ -39,7 +39,8 @@ modification time) are hashed, and files that are gone are dropped.
 Photos also get a fingerprint and their pixel size, for
 [finding similar photos](#finding-similar-photos). The first run on an index
 from before fingerprints decodes every photo once, without hashing anything
-again.
+again. An index from before HEIC support decodes only its HEIC photos and the
+files it could not read.
 
 Run mop on the machine that holds the files. The index can't be on a network
 mount, and files on one need `--allow-network`. `MOP_DB` and `MOP_ROOT` set
@@ -73,9 +74,13 @@ only reports. Pairs with `<` are more likely to be real copies than pairs with
 ./local.py similar --dbpath photos.db | awk -F'\t' '$4 == "<"'
 ```
 
-Copies turned sideways are found. HEIC photos are not fingerprinted, and nearly
-blank ones are left out because they all look alike. Files over 512 MiB are
-never read as photos.
+Copies turned sideways are found. Nearly blank photos are left out because they
+all look alike. Files over 512 MiB are never read as photos.
+
+HEIC photos are compared by their built-in thumbnail when it is a true small
+copy, and decoded in full otherwise. A HEIC that is cut short is reported as
+unreadable. One with other damage can still pass as whole, so open a HEIC in
+full before removing its JPEG copy.
 
 
 ## Storage Auditing
@@ -148,7 +153,7 @@ CREATE INDEX idx_files_sha1 ON files(sha1);
 
 CREATE TABLE photos (
     sha1        TEXT PRIMARY KEY,  -- same as files.sha1
-    width       INTEGER,           -- pixels, after EXIF rotation
+    width       INTEGER,           -- pixels, after rotation
     height      INTEGER,
     fingerprint TEXT               -- 128 bits as hex; NULL if nearly blank or unreadable
 );
