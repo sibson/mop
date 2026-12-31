@@ -61,6 +61,9 @@ def photo_rows(db):
         'SELECT path, width, height, fingerprint FROM files JOIN photos USING (sha1)')}
 
 
+UNREADABLE = (0, 0, None)
+
+
 def before_heic(db):
     conn = store.connect(db)
     conn.execute('UPDATE photos SET width = NULL, height = NULL WHERE width = 0')
@@ -254,7 +257,7 @@ class TestIndexFingerprints:
         result = index(folder, db)
         for name in ('cut.jpg', 'empty.jpg'):
             assert f'SKIP {folder}/{name}: not a readable photo' in result.stderr
-            assert photo_rows(db)[name] == (0, 0, None)
+            assert photo_rows(db)[name] == UNREADABLE
         assert photo_rows(db)['whole.jpg'][2]
 
     def test_postscript_named_jpg_never_reaches_ghostscript(self, folder, db, monkeypatch):
@@ -275,7 +278,7 @@ class TestIndexFingerprints:
         monkeypatch.setattr(photos, 'MAX_BYTES', 100)
         monkeypatch.setattr(photos.Path, 'read_bytes', None)
         assert 'file too large' in index(folder, db).stderr
-        assert photo_rows(db)['video.jpg'] == (0, 0, None)
+        assert photo_rows(db)['video.jpg'] == UNREADABLE
 
     def test_a_huge_photo_does_not_stop_the_index(self, folder, db, monkeypatch):
         monkeypatch.setattr(Image, 'MAX_IMAGE_PIXELS', 100)
@@ -372,17 +375,17 @@ class TestHeic:
         assert f'SKIP {folder}/cut.heic: not a readable photo: file is cut short' in stderr
         assert f'SKIP {folder}/empty.heic: not a readable photo' in stderr
         rows = photo_rows(db)
-        assert rows['cut.heic'] == rows['empty.heic'] == (0, 0, None)
+        assert rows['cut.heic'] == rows['empty.heic'] == UNREADABLE
         assert rows['whole.heic'][2]
         assert 'SKIP' not in index(folder, db).stderr
 
     def test_an_older_index_gains_them_without_reading_the_rest_again(self, folder, db, monkeypatch):
-        for seed, name in enumerate(('a.jpg', 'b.heic', 'named.jpg')):
-            picture(seed).save(folder / name, format='JPEG' if name == 'a.jpg' else 'HEIF')
+        for seed, (name, fmt) in enumerate((('a.jpg', 'JPEG'), ('b.heic', 'HEIF'), ('named.jpg', 'HEIF'))):
+            picture(seed).save(folder / name, format=fmt)
         monkeypatch.setattr(photos, 'SUFFIXES', ('.jpg',))
         monkeypatch.setattr(photos, 'FORMATS', ('JPEG',))
         index(folder, db)
-        assert photo_rows(db)['named.jpg'] == (0, 0, None)
+        assert photo_rows(db)['named.jpg'] == UNREADABLE
         before_heic(db)
         monkeypatch.undo()
         monkeypatch.setattr(local, 'sha1', None)
