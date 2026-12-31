@@ -147,12 +147,15 @@ class TestIndexFingerprints:
         conn = store.connect(db)
         conn.execute('DROP TABLE photos')
         conn.commit()
-        local.refresh(conn, str(folder))
-        assert photo_rows(db)['a.jpg'][2]
-        conn.execute('DROP TABLE photos')
-        conn.commit()
         monkeypatch.setattr(local, 'sha1', None)
         assert '0 hashed, 1 unchanged' in index(folder, db).stderr
+        assert photo_rows(db)['a.jpg'][2]
+
+    def test_a_script_can_refresh_an_older_index(self, folder, db):
+        picture().save(folder / 'a.jpg')
+        conn = store.connect(db, create=True)
+        conn.execute('DROP TABLE photos')
+        local.refresh(conn, str(folder))
         assert photo_rows(db)['a.jpg'][2]
 
     def test_each_content_is_decoded_once(self, folder, db, monkeypatch):
@@ -197,7 +200,7 @@ class TestIndexFingerprints:
         (folder / 'empty.jpg').write_bytes(b'')
         result = index(folder, db)
         for name in ('cut.jpg', 'empty.jpg'):
-            assert f'NOT A READABLE PHOTO {folder}/{name}' in result.stderr
+            assert f'SKIP {folder}/{name}: not a readable photo' in result.stderr
             assert photo_rows(db)[name] == (None, None, None)
         assert photo_rows(db)['whole.jpg'][2]
 
@@ -205,7 +208,7 @@ class TestIndexFingerprints:
         picture().save(folder / 'a.jpg', format='EPS')
         calls = []
         monkeypatch.setattr(EpsImagePlugin, 'Ghostscript', lambda *args, **kwargs: calls.append(args))
-        assert 'NOT A READABLE PHOTO' in index(folder, db).stderr
+        assert 'not a readable photo' in index(folder, db).stderr
         assert calls == []
 
     def test_multi_picture_jpegs_are_read(self, folder, db):
@@ -217,7 +220,7 @@ class TestIndexFingerprints:
     def test_a_huge_photo_does_not_stop_the_index(self, folder, db, monkeypatch):
         monkeypatch.setattr(Image, 'MAX_IMAGE_PIXELS', 100)
         picture().save(folder / 'huge.jpg')
-        assert 'NOT A READABLE PHOTO' in index(folder, db).stderr
+        assert 'not a readable photo' in index(folder, db).stderr
 
     def test_a_read_error_is_tried_again_next_time(self, folder, db, monkeypatch):
         picture().save(folder / 'a.jpg')
@@ -246,7 +249,11 @@ class TestCandidates:
         expected = {(a, b) for a in prints for b in prints if a < b and min(
             (turned ^ prints[b]).bit_count() for turned in photos.turns(prints[a])) <= limit}
         assert expected or limit == 0
-        assert {(a, b) for a, b, *_ in photos.candidates(prints, limit)} == expected
+        assert {(a, b) for a, b, *_ in photos.candidates(prints, limit, set(prints))} == expected
+        wanted = set(r.sample(sorted(prints), 30))
+        found = [frozenset(pair[:2]) for pair in photos.candidates(prints, limit, wanted)]
+        assert len(found) == len(set(found))
+        assert set(found) == {frozenset(pair) for pair in expected if wanted & set(pair)}
 
     def test_four_quarter_turns_come_back_to_the_start(self):
         fingerprint = random.Random(1).getrandbits(photos.BITS)

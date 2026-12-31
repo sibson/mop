@@ -1,4 +1,4 @@
-import statistics
+import functools, statistics
 from collections import defaultdict
 
 from PIL import ExifTags, Image, ImageOps, ImageStat
@@ -11,12 +11,17 @@ MIN_CONTRAST = 4
 
 
 def shrink(path, side):
-    with Image.open(path, formats=FORMATS) as img:
-        width, height = img.size
-        if img.getexif().get(ExifTags.Base.Orientation, 1) >= 5:
-            width, height = height, width
-        img.draft('L', (side, side))
-        return ImageOps.exif_transpose(img).convert('L'), width, height
+    try:
+        with Image.open(path, formats=FORMATS) as img:
+            width, height = img.size
+            if img.getexif().get(ExifTags.Base.Orientation, 1) >= 5:
+                width, height = height, width
+            img.draft('L', (side, side))
+            return ImageOps.exif_transpose(img).convert('L'), width, height
+    except Exception as e:
+        if getattr(e, 'errno', None):
+            raise
+        raise ValueError(f'not a readable photo: {e}') from e
 
 
 def brighter(pairs):
@@ -30,7 +35,7 @@ def fingerprint(path):
     across = grey.resize((9, 8), Image.Resampling.BOX).tobytes()
     down = grey.resize((8, 9), Image.Resampling.BOX).tobytes()
     bits = brighter((across[r * 9 + c], across[r * 9 + c + 1]) for r in range(8) for c in range(8))
-    bits += brighter((down[r * 8 + c], down[r * 8 + c + 8]) for r in range(8) for c in range(8))
+    bits += brighter((down[i], down[i + 8]) for i in range(64))
     return width, height, f'{int(bits, 2):032x}'
 
 
@@ -38,8 +43,7 @@ def quarter_turn(print_):
     bits = f'{print_:0{BITS}b}'
     across, down = bits[:64], bits[64:]
     flipped = down.translate(str.maketrans('01', '10'))
-    turned = [flipped[(7 - c) * 8 + r] for r in range(8) for c in range(8)]
-    turned += [across[(7 - c) * 8 + r] for r in range(8) for c in range(8)]
+    turned = [half[(7 - c) * 8 + r] for half in (flipped, across) for r in range(8) for c in range(8)]
     return int(''.join(turned), 2)
 
 
@@ -55,24 +59,30 @@ def bands(print_, count):
     return [(i, bits[i::count]) for i in range(count)]
 
 
-def candidates(prints, limit):
+def candidates(prints, limit, wanted):
     buckets = defaultdict(list)
     for key, print_ in prints.items():
         for band in bands(print_, limit + 1):
             buckets[band].append((key, print_))
     for key, print_ in prints.items():
+        if key not in wanted:
+            continue
         close = {}
         for turn, turned in enumerate(turns(print_)):
             for band in bands(turned, limit + 1):
                 for other, other_print in buckets.get(band, ()):
-                    if other > key and (bits := (turned ^ other_print).bit_count()) <= limit:
+                    if other in wanted and other <= key:
+                        continue
+                    if (bits := (turned ^ other_print).bit_count()) <= limit:
                         close[other] = min(close.get(other, (bits, turn)), (bits, turn))
         for other, (bits, turn) in close.items():
             yield key, other, bits, turn
 
 
+@functools.lru_cache(maxsize=4096)
+def small_copy(path):
+    return shrink(path, 128)[0].resize((128, 128), Image.Resampling.BOX)
+
+
 def match(path, other, turn):
-    a = shrink(path, 128)[0].rotate(-90 * turn, expand=True)
-    b = shrink(other, 128)[0]
-    a, b = (i.resize((128, 128), Image.Resampling.BOX).tobytes() for i in (a, b))
-    return statistics.correlation(a, b)
+    return statistics.correlation(small_copy(path).rotate(-90 * turn).tobytes(), small_copy(other).tobytes())

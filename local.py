@@ -67,10 +67,8 @@ def sha1sum(path, recursive):
 def write_photo(conn, sha, path):
     try:
         width, height, fingerprint = photos.fingerprint(path)
-    except Exception as e:
-        if getattr(e, 'errno', None):
-            raise
-        click.echo(f'NOT A READABLE PHOTO {path}: {e}', err=True)
+    except ValueError as e:
+        click.echo(f'SKIP {path}: {e}', err=True)
         width = height = fingerprint = None
     conn.execute('INSERT OR REPLACE INTO photos VALUES(?, ?, ?, ?)', (sha, width, height, fingerprint))
     conn.commit()
@@ -142,12 +140,10 @@ def load_photos(conn, filter_prefix, exclude_prefixes):
     found = {}
     for sha, *photo in conn.execute(
             'SELECT sha1, path, width, height, fingerprint FROM photos JOIN files USING (sha1) '
-            "WHERE fingerprint IS NOT NULL AND uri LIKE 'file://%' ORDER BY path"):
-        path = photo[0]
-        if path.startswith(exclude_prefixes):
-            continue
-        if sha not in found or path.startswith(filter_prefix) > found[sha][0].startswith(filter_prefix):
-            found[sha] = photo
+            "WHERE fingerprint IS NOT NULL AND uri LIKE 'file://%' "
+            'ORDER BY substr(path, 1, length(?1)) = ?1 DESC, path', (filter_prefix,)):
+        if not photo[0].startswith(exclude_prefixes):
+            found.setdefault(sha, photo)
     return found
 
 
@@ -181,7 +177,8 @@ def pair_line(small, large, bits, match, turn, as_json):
               help='Largest difference between two fingerprints, out of 128 bits')
 @click.option('--min-match', type=click.FloatRange(0, 1), default=0.95, show_default=True,
               help='Lowest correlation between small grey copies; 0 skips this check and reads no photos')
-@click.option('--json', 'as_json', is_flag=True, help='One JSON object per line; turned is how far to turn the smaller photo clockwise to match')
+@click.option('--json', 'as_json', is_flag=True,
+              help='One JSON object per line; turned is how far to turn the smaller photo clockwise to match')
 def similar(dbpath, filter_prefix, exclude_prefix, max_bits, min_match, as_json):
     """List pairs of similar photos, the smaller first. Moves nothing.
 
@@ -193,9 +190,7 @@ def similar(dbpath, filter_prefix, exclude_prefix, max_bits, min_match, as_json)
     prints = {sha: int(photo[3], 16) for sha, photo in found.items()}
 
     checked = pairs = 0
-    for a, b, bits, turn in photos.candidates(prints, max_bits):
-        if a not in wanted and b not in wanted:
-            continue
+    for a, b, bits, turn in photos.candidates(prints, max_bits, wanted):
         checked += 1
         match = None
         if min_match:
