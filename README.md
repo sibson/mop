@@ -78,9 +78,9 @@ Copies turned sideways are found. Nearly blank photos are left out because they
 all look alike. Files over 512 MiB are never read as photos.
 
 HEIC photos are compared by their built-in thumbnail when it is a true small
-copy, and decoded in full otherwise. A HEIC that is cut short is reported as
-unreadable. One with other damage can still pass as whole, so open a HEIC in
-full before removing its JPEG copy.
+copy, and decoded in full otherwise. Most HEICs that are cut short are reported
+as unreadable. Other damage can go unnoticed, so open a HEIC in full before
+removing its JPEG copy.
 
 
 ## Storage Auditing
