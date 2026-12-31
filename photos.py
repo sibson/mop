@@ -23,7 +23,8 @@ def shrink(path, side):
             if img.format != 'TIFF' and img.getexif().get(ExifTags.Base.Orientation) in (5, 6, 7, 8):
                 width, height = height, width
             img.draft('L', (side, side))
-            img.info.pop('exif', None)
+            for block in ('exif', 'Raw profile type exif'):
+                img.info.pop(block, None)
             upright = ImageOps.exif_transpose(img)
             if upright.mode.startswith('I'):
                 upright = upright.convert('I').point(lambda grey: grey / 256)

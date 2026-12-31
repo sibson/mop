@@ -5,7 +5,7 @@ import struct
 
 import pytest
 from click.testing import CliRunner
-from PIL import EpsImagePlugin, ExifTags, Image, ImageDraw
+from PIL import EpsImagePlugin, ExifTags, Image, ImageDraw, PngImagePlugin
 
 import local
 import photos
@@ -274,6 +274,16 @@ class TestIndexFingerprints:
         monkeypatch.setattr(Image, 'MAX_IMAGE_PIXELS', 100)
         picture().save(folder / 'huge.jpg')
         assert 'not a readable photo' in index(folder, db).stderr
+
+    def test_malformed_exif_in_a_png_text_block_does_not_hide_a_photo(self, folder, db):
+        exif = exif_bytes(6, 'high')
+        text = PngImagePlugin.PngInfo()
+        text.add_text('Raw profile type exif', f'\nexif\n{len(exif):8}\n{exif.hex()}\n')
+        picture().save(folder / 'a.png', pnginfo=text)
+        index(folder, db)
+        width, height, fingerprint = photo_rows(db)['a.png']
+        assert (width, height) == (600, 800)
+        assert fingerprint
 
     @pytest.mark.parametrize('name, options', [('a.jpg', {}), ('a.tif', {'compression': 'tiff_lzw'})])
     def test_a_read_error_is_tried_again_next_time(self, folder, db, name, options):
