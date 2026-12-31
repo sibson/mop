@@ -193,7 +193,8 @@ def similar(dbpath, filter_prefix, exclude_prefix, max_bits, min_match, as_json)
     checked = pairs = 0
     for a, b, close in photos.candidates(prints, max_bits, wanted):
         checked += 1
-        match, (bits, turn) = None, close[0]
+        match = None
+        bits, turn = close[0]
         if min_match:
             best = best_turn(found[a][0], found[b][0], close)
             if best is None or best[0] < min_match:
