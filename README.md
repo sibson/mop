@@ -74,7 +74,8 @@ only reports. Pairs with `<` are more likely to be real copies than pairs with
 ```
 
 Copies turned sideways are found. HEIC photos are not fingerprinted, and nearly
-blank ones are left out because they all look alike.
+blank ones are left out because they all look alike. Files over 512 MiB are
+never read as photos.
 
 
 ## Storage Auditing

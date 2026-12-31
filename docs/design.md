@@ -122,7 +122,7 @@ Nothing in mop deletes data outright:
   changed brightness, so a match is a suggestion for a person to check.
 - `trash` moves exactly what it is given, without that check. Don't feed it
   index output to remove duplicates; use `dedup`.
-- `index`, `dedup` and `trash` refuse files on a network mount unless given
+- `index`, `similar`, `dedup` and `trash` refuse files on a network mount unless given
   `--allow-network`, and never open an index on one: SQLite's WAL mode is not
   safe there.
 - `b2.py hide` marks an object hidden (B2's own soft-delete); it does not
