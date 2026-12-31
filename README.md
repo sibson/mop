@@ -33,6 +33,20 @@ Or use individual scripts:
 ```
 ./local.py index --dbpath somedir.db /home/myuser/somedir
 ```
+Run it again to update the index: only new and changed files (by size and
+modification time) are hashed, and files that are gone are dropped.
+
+Run mop on the machine that holds the files. The index can't be on a network
+mount, and files on one need `--allow-network`. `MOP_DB` and `MOP_ROOT` set
+the default `--dbpath` and `--root`.
+
+## Removing duplicates
+```
+./local.py dedup --dbpath photos.db --root /srv/photos --prune-prefix incoming/          # dry run
+./local.py dedup --dbpath photos.db --root /srv/photos --prune-prefix incoming/ --apply
+```
+Scripts with their own rules about which copy to keep can import
+`local.refresh()` and `local.trash_dupes()`.
 
 
 ## Storage Auditing

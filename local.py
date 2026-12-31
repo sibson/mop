@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 
-import os, hashlib, shutil, sys
+import os, hashlib, shutil, subprocess, sys
 from datetime import datetime
+from pathlib import Path
 
 import click
 
@@ -19,6 +20,34 @@ def sha1(filename, num_blocks=128):
     return h.hexdigest()
 
 
+def fresh_sha1(path):
+    try:
+        return sha1(path)
+    except OSError:
+        return None
+
+
+def network_mount(path):
+    df = subprocess.run(['df', '-P', os.path.abspath(path)], capture_output=True, text=True)
+    if df.returncode:
+        raise click.ClickException(df.stderr.strip())
+    source = df.stdout.splitlines()[-1].split()[0]
+    return source if source.startswith('//') or ':/' in source else None
+
+
+def require_local(path, allow_network, dbpath=None):
+    if dbpath and (source := network_mount(os.path.dirname(os.path.realpath(dbpath)))):
+        raise click.ClickException(f'{dbpath} is on a network mount ({source}): keep the index on a local disk')
+    if not allow_network and (source := network_mount(path)):
+        raise click.ClickException(f'{path} is on a network mount ({source}): '
+                                   'run mop on that host, or pass --allow-network')
+
+
+allow_network_option = click.option(
+    '--allow-network', is_flag=True,
+    help='Work on files over a network mount (slow; the index must still be local)')
+
+
 @click.group()
 def cli():
     pass
@@ -34,43 +63,59 @@ def sha1sum(path, recursive):
             print(f'{sha1(filename)}: {filename}')
 
 
-@cli.command()
-@click.option('--dbpath', default='.mop.db')
-@click.option('--skip-existing', is_flag=True,
-              help='Skip files already present in the index (resume a partial run)')
-@click.argument('path')
-def index(dbpath, skip_existing, path):
-    conn = store.connect(dbpath, create=True)
+def refresh(conn, path):
+    path = os.path.abspath(path)
+    if not os.path.isdir(path):
+        raise click.ClickException(f'{path} is not a directory')
+    known = {uri: stamp for uri, *stamp in conn.execute(
+        "SELECT uri, size, json_extract(extra, '$.mtime') FROM files WHERE substr(uri, 1, length(?1)) = ?1",
+        (f'file://{path}/',))}
 
-    skipped = errored = 0
-    for dirpath, dirnames, filenames in os.walk(path):
+    hashed = same = 0
+    errored = []
+
+    def unreadable(e, where=None):
+        where = where or e.filename
+        errored.append(where)
+        click.echo(f'SKIP {where}: {e}', err=True)
+
+    for dirpath, _, filenames in os.walk(path, onerror=unreadable):
         for filename in filenames:
-            fpath = os.path.abspath(os.path.join(dirpath, filename))
+            fpath = os.path.join(dirpath, filename)
             uri = f'file://{fpath}'
-
-            if skip_existing and conn.execute(
-                    'SELECT 1 FROM files WHERE uri=?', (uri,)).fetchone() is not None:
-                skipped += 1
-                continue
-
             try:
+                st = os.stat(fpath)
+                if known.pop(uri, None) == [st.st_size, st.st_mtime_ns]:
+                    same += 1
+                    continue
                 sha = sha1(fpath)
-                size = os.path.getsize(fpath)
             except OSError as e:
-                errored += 1
-                click.echo(f'SKIP {fpath}: {e}', err=True)
+                unreadable(e, fpath)
                 continue
 
             print(f'{sha} {filename}')
-            md = store.FileMetaData(uri, sha, fpath, fileName=filename, size=size)
-            md.write(conn)
+            store.FileMetaData(uri, sha, fpath, fileName=filename,
+                               size=st.st_size, mtime=st.st_mtime_ns).write(conn)
+            conn.commit()
+            hashed += 1
 
+    # Gone means not seen in the walk. On a case-insensitive disk the old name
+    # still exists after a case-only rename, and dedup would count one file twice.
+    unwalked = tuple(f'file://{e}/' for e in errored)
+    gone = [uri for uri in known if not f'{uri}/'.startswith(unwalked)]
+    conn.executemany('DELETE FROM files WHERE uri = ?', [(uri,) for uri in gone])
     conn.commit()
-    conn.close()
+    click.echo(f'index: {hashed} hashed, {same} unchanged, {len(gone)} gone, '
+               f'{len(errored)} unreadable', err=True)
 
-    if skipped or errored:
-        click.echo(f'done: {skipped} already-indexed skipped, '
-                   f'{errored} unreadable skipped', err=True)
+
+@cli.command()
+@click.option('--dbpath', envvar='MOP_DB', default='.mop.db')
+@allow_network_option
+@click.argument('path')
+def index(dbpath, allow_network, path):
+    require_local(path, allow_network, dbpath)
+    refresh(store.connect(dbpath, create=True), path)
 
 
 # ---------------------------------------------------------------------------
@@ -91,6 +136,10 @@ def _norm_prefix(ctx, param, value):
 def _under(rel, d):
     d = d.strip('/')
     return rel == d or rel.startswith(d + os.sep)
+
+
+def _inside(path, directory):
+    return os.path.isdir(directory) and any(os.path.samefile(d, directory) for d in Path(path).parents)
 
 
 def _resolve_under_root(root, raw, trash_dir, prune_prefix=None):
@@ -122,7 +171,7 @@ def _trash_move(root, trash_dir, src, rel):
 
 
 @cli.command()
-@click.option('--root', required=True,
+@click.option('--root', envvar='MOP_ROOT', required=True,
               help='Base directory; only files under it may be trashed')
 @click.option('--prune-prefix', default=None, callback=_norm_prefix,
               help='Only files under this (root-relative) prefix may be trashed -- '
@@ -131,8 +180,9 @@ def _trash_move(root, trash_dir, src, rel):
 @click.option('--trash-dir', default='.trash',
               help='Recovery directory under ROOT (default: .trash)')
 @click.option('--dry-run', is_flag=True, help='Show what would move, change nothing')
+@allow_network_option
 @click.argument('paths', nargs=-1)
-def trash(root, prune_prefix, trash_dir, dry_run, paths):
+def trash(root, prune_prefix, trash_dir, dry_run, allow_network, paths):
     """Move files into ROOT/<trash-dir> preserving their relative path.
 
     PATHS may be file:// URIs, absolute paths, or paths relative to ROOT; pass
@@ -141,6 +191,7 @@ def trash(root, prune_prefix, trash_dir, dry_run, paths):
         cut -f2 confirmed.tsv | ./local.py trash --root /srv/photos \\
             --prune-prefix incoming/ -
     """
+    require_local(root, allow_network)
     root = os.path.abspath(root)
     items = []
     for p in paths:
@@ -168,96 +219,89 @@ def trash(root, prune_prefix, trash_dir, dry_run, paths):
                f'{moved} trashed, {skipped} skipped, {errored} errored', err=True)
 
 
+def trash_dupes(conn, root, removable, survivor, apply=False, limit=0, trash_dir='.trash'):
+    root = os.path.realpath(root)
+    trash_path = os.path.join(root, trash_dir)
+    groups = conn.execute(
+        'SELECT sha1 FROM files WHERE sha1 != ? GROUP BY sha1 HAVING COUNT(*) > 1',
+        (EMPTY_SHA1,)).fetchall()
+
+    trashed = set()
+    bytes_freed = mismatch = nosurv = 0
+    for (sha,) in groups:
+        if limit and len(trashed) >= limit:
+            break
+        copies = {}
+        for uri, size in conn.execute('SELECT uri, size FROM files WHERE sha1 = ?', (sha,)):
+            p = os.path.realpath(uri.removeprefix('file://'))
+            rel = os.path.relpath(p, root)
+            if rel.split(os.sep)[0] != '..' and os.path.isfile(p) and not _inside(p, trash_path):
+                copies[rel] = (p, size or 0)
+        dupes = {rel for rel in copies if removable(rel)}
+        survivors = sorted(filter(survivor, copies), key=lambda rel: (rel in dupes, len(rel), rel))
+        if not dupes or not survivors:
+            continue
+
+        kept = next((rel for rel in survivors if fresh_sha1(copies[rel][0]) == sha), None)
+        if kept is None:
+            nosurv += 1
+            continue
+
+        for rel in sorted(dupes - {kept}):
+            if limit and len(trashed) >= limit:
+                break
+            p, size = copies[rel]
+            if fresh_sha1(p) != sha:
+                mismatch += 1
+                click.echo(f'MISMATCH (not trashing): {rel}', err=True)
+                continue
+            if os.path.samefile(p, copies[kept][0]):
+                click.echo(f'SAME FILE as {kept} (not trashing): {rel}', err=True)
+                continue
+            if apply:
+                try:
+                    _trash_move(root, trash_dir, p, rel)
+                except OSError as e:
+                    click.echo(f'ERROR {rel}: {e}', err=True)
+                    continue
+            click.echo(f'{"trashed" if apply else "would trash"}: {rel}')
+            trashed.add(p)
+            bytes_freed += size
+
+    click.echo(f'{"" if apply else "dry-run: "}{len(trashed)} confirmed '
+               f'({bytes_freed / 1024**3:.2f} GB), {mismatch} mismatch, '
+               f'{nosurv} groups without a live survivor', err=True)
+    return trashed
+
+
 @cli.command()
-@click.option('--dbpath', required=True, type=click.Path(exists=True, dir_okay=False),
+@click.option('--dbpath', envvar='MOP_DB', required=True, type=click.Path(exists=True, dir_okay=False),
               help='Index used to find candidate duplicate groups')
-@click.option('--root', required=True,
+@click.option('--root', envvar='MOP_ROOT', required=True,
               help='Mount root; resolves indexed paths and holds the trash dir')
-@click.option('--prune-prefix', default='incoming/old disk/', callback=_norm_prefix,
+@click.option('--prune-prefix', required=True, callback=_norm_prefix,
               help='Only files under this (root-relative) prefix are candidates for removal')
 @click.option('--trash-dir', default='.trash')
 @click.option('--limit', type=int, default=0,
               help='Stop after N confirmed removals (0 = all); useful for a cautious first batch')
 @click.option('--apply', is_flag=True, help='Trash confirmed dupes (default: dry run, change nothing)')
-def dedup(dbpath, root, prune_prefix, trash_dir, limit, apply):
+@allow_network_option
+def dedup(dbpath, root, prune_prefix, trash_dir, limit, apply, allow_network):
     """Trash exact duplicates, re-verifying content with a FRESH hash.
 
     The index is used only to find candidate groups (files sharing a recorded
     sha1). Before removing anything, a fresh sha1 is recomputed from the current
     bytes of the removable copy and of a surviving copy OUTSIDE --prune-prefix;
-    the removable is trashed only when those fresh hashes match. Each file is
-    hashed at most once (a survivor shared by many duplicates is not re-read).
-    Stale index rows or changed files surface as mismatches and are never
-    removed. Dry run unless --apply.
+    the removable is trashed only when both hashes match the index.
+    A removable copy that changed since it was indexed is reported as a mismatch
+    and kept. Indexed files that no longer exist are ignored. Dry run unless
+    --apply.
     """
-    conn = store.connect(dbpath)
-    root = os.path.realpath(root)
-
-    hcache = {}
-    def fresh(path):
-        if path not in hcache:
-            try:
-                hcache[path] = sha1(path)
-            except OSError:
-                hcache[path] = None
-        return hcache[path]
-
-    groups = conn.execute(
-        'SELECT sha1 FROM files WHERE sha1 != ? GROUP BY sha1 HAVING COUNT(*) > 1',
-        (EMPTY_SHA1,)).fetchall()
-
-    confirmed = mismatch = missing = nosurv = 0
-    bytes_freed = 0
-    reached_limit = False
-    for (sha,) in groups:
-        if reached_limit:
-            break
-        rows = conn.execute('SELECT uri, size FROM files WHERE sha1 = ?', (sha,)).fetchall()
-        removable, survivors = {}, {}
-        for uri, size in rows:
-            p = os.path.realpath(uri[len('file://'):] if uri.startswith('file://') else uri)
-            rel = os.path.relpath(p, root)
-            if rel.split(os.sep)[0] == '..' or _under(rel, trash_dir):
-                continue
-            if rel.startswith(prune_prefix):
-                removable[p] = (p, rel, size)
-            elif os.path.isfile(p):
-                survivors[p] = p
-        removable, survivors = list(removable.values()), list(survivors)
-        if not removable or not survivors:
-            continue
-
-        surv_hash = next((h for h in (fresh(sp) for sp in survivors) if h), None)
-        if surv_hash is None:
-            nosurv += 1
-            continue
-
-        for rp, rrel, size in removable:
-            rh = fresh(rp)
-            if rh is None:
-                missing += 1
-                continue
-            if rh != surv_hash:
-                mismatch += 1
-                click.echo(f'MISMATCH (not trashing): {rrel}', err=True)
-                continue
-            confirmed += 1
-            bytes_freed += size or 0
-            if apply:
-                try:
-                    _trash_move(root, trash_dir, rp, rrel)
-                    click.echo(f'trashed: {rrel}')
-                except OSError as e:
-                    click.echo(f'ERROR {rrel}: {e}', err=True)
-            else:
-                click.echo(f'would trash: {rrel}')
-            if limit and confirmed >= limit:
-                reached_limit = True
-                break
-
-    click.echo(f'{"" if apply else "dry-run: "}{confirmed} confirmed '
-               f'({bytes_freed / 1024**3:.2f} GB), {mismatch} mismatch, '
-               f'{missing} missing, {nosurv} groups without a live survivor', err=True)
+    require_local(root, allow_network, dbpath)
+    trash_dupes(store.connect(dbpath), root,
+                removable=lambda rel: rel.startswith(prune_prefix),
+                survivor=lambda rel: not rel.startswith(prune_prefix),
+                apply=apply, limit=limit, trash_dir=trash_dir)
 
 
 if __name__ == '__main__':
