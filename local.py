@@ -147,9 +147,10 @@ def load_photos(conn, filter_prefix, exclude_prefixes):
     return found
 
 
-def grey_match(path, other, turn):
+def best_turn(path, other, close):
     try:
-        return round(photos.match(path, other, turn), 3)
+        return max(((round(photos.match(path, other, turn), 3), bits, turn) for bits, turn in close),
+                   key=lambda scored: scored[0])
     except (OSError, ValueError) as e:
         click.echo(f'SKIP {path} and {other}: {e}', err=True)
         return None
@@ -190,13 +191,14 @@ def similar(dbpath, filter_prefix, exclude_prefix, max_bits, min_match, as_json)
     prints = {sha: int(photo[3], 16) for sha, photo in found.items()}
 
     checked = pairs = 0
-    for a, b, bits, turn in photos.candidates(prints, max_bits, wanted):
+    for a, b, close in photos.candidates(prints, max_bits, wanted):
         checked += 1
-        match = None
+        match, (bits, turn) = None, close[0]
         if min_match:
-            match = grey_match(found[a][0], found[b][0], turn)
-            if match is None or match < min_match:
+            best = best_turn(found[a][0], found[b][0], close)
+            if best is None or best[0] < min_match:
                 continue
+            match, bits, turn = best
         if not as_json and any(c in found[a][0] + found[b][0] for c in '\t\n\r'):
             click.echo(f'SKIP tab or newline in a name, use --json: {found[a][0]!r} {found[b][0]!r}', err=True)
             continue

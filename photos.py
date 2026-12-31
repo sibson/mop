@@ -15,7 +15,7 @@ def shrink(path, side):
     try:
         with Image.open(path, formats=FORMATS) as img:
             width, height = img.size
-            if img.getexif().get(ExifTags.Base.Orientation, 1) >= 5:
+            if img.format != 'TIFF' and img.getexif().get(ExifTags.Base.Orientation) in (5, 6, 7, 8):
                 width, height = height, width
             img.draft('L', (side, side))
             return ImageOps.exif_transpose(img).convert('L'), width, height
@@ -68,16 +68,16 @@ def candidates(prints, limit, wanted):
     for key, print_ in prints.items():
         if key not in wanted:
             continue
-        close = {}
+        close = defaultdict(set)
         for turn, turned in enumerate(turns(print_)):
             for band in bands(turned, limit + 1):
                 for other, other_print in buckets.get(band, ()):
                     if other in wanted and other <= key:
                         continue
                     if (bits := (turned ^ other_print).bit_count()) <= limit:
-                        close[other] = min(close.get(other, (bits, turn)), (bits, turn))
-        for other, (bits, turn) in close.items():
-            yield key, other, bits, turn
+                        close[other].add((bits, turn))
+        for other, found in close.items():
+            yield key, other, sorted(found)
 
 
 @functools.lru_cache(maxsize=4096)

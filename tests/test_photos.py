@@ -4,7 +4,7 @@ import random
 
 import pytest
 from click.testing import CliRunner
-from PIL import EpsImagePlugin, ExifTags, Image
+from PIL import EpsImagePlugin, ExifTags, Image, ImageDraw
 
 import local
 import photos
@@ -93,6 +93,18 @@ class TestSimilar:
         img.resize((400, 300)).rotate(degrees, expand=True).save(folder / f'turned.{suffix}')
         index(folder, db)
         assert names(similar(db)) == {(f'turned.{suffix}', 'a.png')}
+
+    @pytest.mark.parametrize('degrees', [90, 180, 270])
+    def test_checks_every_turn_when_the_fingerprints_tie(self, folder, db, degrees):
+        img = Image.new('L', (800, 600), 10)
+        draw = ImageDraw.Draw(img)
+        draw.ellipse((340, 100, 460, 500), fill=230)
+        draw.ellipse((370, 130, 430, 230), fill=60)
+        img.save(folder / 'a.png')
+        img.resize((400, 300)).rotate(degrees, expand=True).save(folder / 'turned.png')
+        index(folder, db)
+        [line] = similar(db, '--json')
+        assert json.loads(line[0])['turned'] == degrees
 
     def test_second_check_rejects_a_candidate(self, folder, db):
         img = picture()
@@ -188,15 +200,16 @@ class TestIndexFingerprints:
         assert after[:2] == (400, 300)
         assert after[2] != before[2]
 
-    def test_exif_rotation_is_applied(self, folder, db):
+    @pytest.mark.parametrize('suffix', ['png', 'tif'])
+    def test_exif_rotation_is_applied(self, folder, db, suffix):
         img = picture()
         img.save(folder / 'a.png')
         exif = Image.Exif()
         exif[ExifTags.Base.Orientation] = 6
-        img.rotate(90, expand=True).save(folder / 'exif.png', exif=exif)
+        img.rotate(90, expand=True).save(folder / f'exif.{suffix}', exif=exif)
         index(folder, db)
         rows = photo_rows(db)
-        assert rows['exif.png'] == rows['a.png']
+        assert rows[f'exif.{suffix}'] == rows['a.png']
 
     def test_a_nearly_blank_photo_has_a_size_but_no_fingerprint(self, folder, db):
         Image.effect_noise((300, 200), 3).save(folder / 'dark.png')
