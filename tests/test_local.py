@@ -1,3 +1,4 @@
+import os
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -546,7 +547,6 @@ class TestSameFileUnderTwoNames:
                                          '--apply', *args])
 
     def test_hardlink_is_not_a_second_copy(self, tmp_path, runner):
-        import os
         root = _tree(tmp_path, {'in/a': b'x', 'keep/b': b'y'})
         os.link(root + '/in/a', root + '/keep/a')
         r = self._apply(tmp_path, runner, root)
@@ -554,7 +554,6 @@ class TestSameFileUnderTwoNames:
         assert os.path.exists(root + '/in/a')
 
     def test_other_spelling_is_not_a_second_copy(self, tmp_path, runner):
-        import os
         root = _tree(tmp_path, {'in/a': b'x', 'keep/b': b'y'})
         if not os.path.exists(root + '/IN/a'):
             pytest.skip('case-sensitive disk')
@@ -562,14 +561,24 @@ class TestSameFileUnderTwoNames:
         self._apply(tmp_path, runner, root)
         assert os.path.exists(root + '/in/a')
 
-    def test_trash_is_recognised_under_any_spelling(self, tmp_path, runner):
-        import os
+    def test_copy_trashed_under_its_other_spelling_is_skipped(self, tmp_path):
+        root = _tree(tmp_path, {'in/a': b'x', 'keep/a': b'x'})
+        if not os.path.exists(root + '/IN/a'):
+            pytest.skip('case-sensitive disk')
+        os.symlink(root + '/IN/a', root + '/in/link')
+        conn = store.connect(str(tmp_path / 'i.db'), create=True)
+        local.refresh(conn, root)
+        trashed = local.trash_dupes(conn, root, lambda rel: rel.lower().startswith('in/'),
+                                    lambda rel: rel.startswith('keep/'), apply=True)
+        assert len(trashed) == 1
+        assert os.path.exists(root + '/keep/a')
+
+    def test_trash_dir_given_with_dot_prefix_is_recognised(self, tmp_path, runner):
         root = _tree(tmp_path, {'in/a': b'x', '.trash/keep/a': b'x'})
         self._apply(tmp_path, runner, root, '--trash-dir', './.trash')
         assert os.path.exists(root + '/in/a')
 
     def test_symlinked_trash_is_recognised(self, tmp_path, runner):
-        import os
         root = _tree(tmp_path, {'in/a': b'x', 'bin/keep/a': b'x'})
         os.symlink(root + '/bin', root + '/.trash')
         self._apply(tmp_path, runner, root)
@@ -591,14 +600,29 @@ class TestRefreshKeepsRows:
 
     @pytest.mark.parametrize('locked', ['.', 'sub', 'sub/deeper'])
     def test_unreadable_folder_is_not_gone(self, tmp_path, locked):
-        import os
         root = _tree(tmp_path, {'a': b'a', 'sub/b': b'b', 'sub/deeper/c': b'c'})
         conn = store.connect(str(tmp_path / 'i.db'), create=True)
         local.refresh(conn, root)
         before = self._uris(conn)
-        os.chmod(os.path.normpath(os.path.join(root, locked)), 0)
+        locked_path = os.path.normpath(os.path.join(root, locked))
+        os.chmod(locked_path, 0)
         try:
             local.refresh(conn, root)
         finally:
-            os.chmod(os.path.normpath(os.path.join(root, locked)), 0o755)
+            os.chmod(locked_path, 0o755)
+        assert self._uris(conn) == before
+
+    def test_file_that_cannot_be_checked_is_not_gone(self, tmp_path, monkeypatch):
+        root = _tree(tmp_path, {'a': b'a', 'b': b'b'})
+        conn = store.connect(str(tmp_path / 'i.db'), create=True)
+        local.refresh(conn, root)
+        before = self._uris(conn)
+        real = os.stat
+
+        def stat(path, *args, **kwargs):
+            if str(path) == root + '/a':
+                raise OSError(5, 'Input/output error', path)
+            return real(path, *args, **kwargs)
+        monkeypatch.setattr(local.os, 'stat', stat)
+        local.refresh(conn, root)
         assert self._uris(conn) == before

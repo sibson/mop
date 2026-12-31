@@ -75,8 +75,9 @@ def refresh(conn, path):
     errored = []
 
     def unreadable(e, where=None):
-        errored.append(where or e.filename)
-        click.echo(f'SKIP {errored[-1]}: {e}', err=True)
+        where = where or e.filename
+        errored.append(where)
+        click.echo(f'SKIP {where}: {e}', err=True)
 
     for dirpath, _, filenames in os.walk(path, onerror=unreadable):
         for filename in filenames:
@@ -100,8 +101,8 @@ def refresh(conn, path):
 
     # Gone means not seen in the walk. On a case-insensitive disk the old name
     # still exists after a case-only rename, and dedup would count one file twice.
-    kept = tuple(f'file://{e}/' for e in errored)
-    gone = [uri for uri in known if not f'{uri}/'.startswith(kept)]
+    unwalked = tuple(f'file://{e}/' for e in errored)
+    gone = [uri for uri in known if not f'{uri}/'.startswith(unwalked)]
     conn.executemany('DELETE FROM files WHERE uri = ?', [(uri,) for uri in gone])
     conn.commit()
     click.echo(f'index: {hashed} hashed, {same} unchanged, {len(gone)} gone, '
@@ -220,7 +221,7 @@ def trash(root, prune_prefix, trash_dir, dry_run, allow_network, paths):
 
 def trash_dupes(conn, root, removable, survivor, apply=False, limit=0, trash_dir='.trash'):
     root = os.path.realpath(root)
-    trash = os.path.join(root, trash_dir)
+    trash_path = os.path.join(root, trash_dir)
     groups = conn.execute(
         'SELECT sha1 FROM files WHERE sha1 != ? GROUP BY sha1 HAVING COUNT(*) > 1',
         (EMPTY_SHA1,)).fetchall()
@@ -234,7 +235,7 @@ def trash_dupes(conn, root, removable, survivor, apply=False, limit=0, trash_dir
         for uri, size in conn.execute('SELECT uri, size FROM files WHERE sha1 = ?', (sha,)):
             p = os.path.realpath(uri.removeprefix('file://'))
             rel = os.path.relpath(p, root)
-            if rel.split(os.sep)[0] != '..' and os.path.isfile(p) and not _inside(p, trash):
+            if rel.split(os.sep)[0] != '..' and os.path.isfile(p) and not _inside(p, trash_path):
                 copies[rel] = (p, size or 0)
         dupes = {rel for rel in copies if removable(rel)}
         survivors = sorted(filter(survivor, copies), key=lambda rel: (rel in dupes, len(rel), rel))
