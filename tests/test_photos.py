@@ -84,6 +84,16 @@ class TestSimilar:
         [line] = similar(db, '--json')
         assert json.loads(line[0])['turned'] == degrees
 
+    @pytest.mark.parametrize('degrees', [90, 180, 270])
+    @pytest.mark.parametrize('suffix', ['png', 'jpg'])
+    def test_finds_a_sideways_copy_with_a_plain_sky(self, folder, db, degrees, suffix):
+        img = picture()
+        img.paste('white', (0, 0, 800, 200))
+        img.save(folder / 'a.png')
+        img.resize((400, 300)).rotate(degrees, expand=True).save(folder / f'turned.{suffix}')
+        index(folder, db)
+        assert names(similar(db)) == {(f'turned.{suffix}', 'a.png')}
+
     def test_second_check_rejects_a_candidate(self, folder, db):
         img = picture()
         img.save(folder / 'a.png')

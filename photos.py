@@ -8,6 +8,7 @@ SUFFIXES = ('.jpg', '.jpeg', '.png', '.gif', '.tif', '.tiff', '.bmp')
 FORMATS = ('JPEG', 'PNG', 'GIF', 'TIFF', 'BMP', 'WEBP')
 BITS = 128
 MIN_CONTRAST = 4
+SAME_GREY = 1
 
 
 def shrink(path, side):
@@ -24,8 +25,8 @@ def shrink(path, side):
         raise ValueError(f'not a readable photo: {e}') from e
 
 
-def brighter(pairs):
-    return ''.join('1' if a > b else '0' for a, b in pairs)
+def brighter(a, b, a_nearer_centre):
+    return a_nearer_centre if abs(a - b) <= SAME_GREY else a > b
 
 
 def fingerprint(path):
@@ -34,9 +35,9 @@ def fingerprint(path):
         return width, height, None
     across = grey.resize((9, 8), Image.Resampling.BOX).tobytes()
     down = grey.resize((8, 9), Image.Resampling.BOX).tobytes()
-    bits = brighter((across[r * 9 + c], across[r * 9 + c + 1]) for r in range(8) for c in range(8))
-    bits += brighter((down[i], down[i + 8]) for i in range(64))
-    return width, height, f'{int(bits, 2):032x}'
+    bits = [brighter(across[r * 9 + c], across[r * 9 + c + 1], c >= 4) for r in range(8) for c in range(8)]
+    bits += [brighter(down[i], down[i + 8], i >= 32) for i in range(64)]
+    return width, height, f'{int("".join("01"[bit] for bit in bits), 2):032x}'
 
 
 def quarter_turn(print_):
