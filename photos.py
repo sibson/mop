@@ -7,6 +7,7 @@ from PIL import ExifTags, Image, ImageOps, ImageStat, UnidentifiedImageError
 
 SUFFIXES = ('.jpg', '.jpeg', '.png', '.gif', '.tif', '.tiff', '.bmp')
 FORMATS = ('JPEG', 'PNG', 'GIF', 'TIFF', 'BMP', 'WEBP')
+EXIF_BLOCKS = ('exif', 'Raw profile type exif')
 MAX_BYTES = 2 ** 29
 BITS = 128
 MIN_CONTRAST = 4
@@ -23,7 +24,7 @@ def shrink(path, side):
             if img.format != 'TIFF' and img.getexif().get(ExifTags.Base.Orientation) in (5, 6, 7, 8):
                 width, height = height, width
             img.draft('L', (side, side))
-            for block in ('exif', 'Raw profile type exif'):
+            for block in EXIF_BLOCKS:
                 img.info.pop(block, None)
             upright = ImageOps.exif_transpose(img)
             if upright.mode.startswith('I'):
