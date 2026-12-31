@@ -4,7 +4,7 @@ import random
 
 import pytest
 from click.testing import CliRunner
-from PIL import ExifTags, Image
+from PIL import EpsImagePlugin, ExifTags, Image
 
 import local
 import photos
@@ -81,6 +81,8 @@ class TestSimilar:
         img.resize((400, 300)).rotate(degrees, expand=True).save(folder / 'turned.png')
         index(folder, db)
         assert names(similar(db)) == {('turned.png', 'a.png')}
+        [line] = similar(db, '--json')
+        assert json.loads(line[0])['turned'] == degrees
 
     def test_second_check_rejects_a_candidate(self, folder, db):
         img = picture()
@@ -98,6 +100,15 @@ class TestSimilar:
         index(folder, db)
         os.remove(folder / 'a.png')
         assert {frozenset(pair) for pair in names(similar(db))} == {frozenset({'b.jpg', 'c.jpg'})}
+
+    def test_a_name_with_a_newline_is_only_in_json(self, folder, db):
+        img = picture()
+        img.save(folder / 'a.png')
+        img.resize((400, 300)).save(folder / 'b\nother.png')
+        index(folder, db)
+        assert similar(db) == []
+        [line] = similar(db, '--json')
+        assert json.loads(line[0])['smaller']['path'] == str(folder / 'b\nother.png')
 
     def test_prefixes(self, folder, db):
         img = picture()
@@ -134,6 +145,10 @@ class TestIndexFingerprints:
         picture().save(folder / 'a.jpg')
         index(folder, db)
         conn = store.connect(db)
+        conn.execute('DROP TABLE photos')
+        conn.commit()
+        local.refresh(conn, str(folder))
+        assert photo_rows(db)['a.jpg'][2]
         conn.execute('DROP TABLE photos')
         conn.commit()
         monkeypatch.setattr(local, 'sha1', None)
@@ -185,6 +200,19 @@ class TestIndexFingerprints:
             assert f'NOT A READABLE PHOTO {folder}/{name}' in result.stderr
             assert photo_rows(db)[name] == (None, None, None)
         assert photo_rows(db)['whole.jpg'][2]
+
+    def test_postscript_named_jpg_never_reaches_ghostscript(self, folder, db, monkeypatch):
+        picture().save(folder / 'a.jpg', format='EPS')
+        calls = []
+        monkeypatch.setattr(EpsImagePlugin, 'Ghostscript', lambda *args, **kwargs: calls.append(args))
+        assert 'NOT A READABLE PHOTO' in index(folder, db).stderr
+        assert calls == []
+
+    def test_multi_picture_jpegs_are_read(self, folder, db):
+        img = picture()
+        img.save(folder / 'a.jpg', format='MPO', save_all=True, append_images=[img])
+        index(folder, db)
+        assert photo_rows(db)['a.jpg'][2]
 
     def test_a_huge_photo_does_not_stop_the_index(self, folder, db, monkeypatch):
         monkeypatch.setattr(Image, 'MAX_IMAGE_PIXELS', 100)

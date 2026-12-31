@@ -84,6 +84,7 @@ def refresh(conn, path):
         "SELECT uri, size, json_extract(extra, '$.mtime'), sha1 FROM files WHERE substr(uri, 1, length(?1)) = ?1",
         (f'file://{path}/',))}
 
+    conn.executescript(store.SCHEMA)
     printed = {sha for (sha,) in conn.execute('SELECT sha1 FROM photos')}
     hashed = same = fingerprinted = 0
     errored = []
@@ -180,7 +181,7 @@ def pair_line(small, large, bits, match, turn, as_json):
               help='Largest difference between two fingerprints, out of 128 bits')
 @click.option('--min-match', type=click.FloatRange(0, 1), default=0.95, show_default=True,
               help='Lowest correlation between small grey copies; 0 skips this check and reads no photos')
-@click.option('--json', 'as_json', is_flag=True, help='One JSON object per line')
+@click.option('--json', 'as_json', is_flag=True, help='One JSON object per line; turned is how far to turn the smaller photo clockwise to match')
 def similar(dbpath, filter_prefix, exclude_prefix, max_bits, min_match, as_json):
     """List pairs of similar photos, the smaller first. Moves nothing.
 
@@ -201,7 +202,12 @@ def similar(dbpath, filter_prefix, exclude_prefix, max_bits, min_match, as_json)
             match = grey_match(found[a][0], found[b][0], turn)
             if match is None or match < min_match:
                 continue
-        small, large = sorted((found[a][:3], found[b][:3]), key=lambda photo: photo[1] * photo[2])
+        if not as_json and any(c in found[a][0] + found[b][0] for c in '\t\n\r'):
+            click.echo(f'SKIP tab or newline in a name, use --json: {found[a][0]!r} {found[b][0]!r}', err=True)
+            continue
+        small, large = found[a][:3], found[b][:3]
+        if small[1] * small[2] > large[1] * large[2]:
+            small, large, turn = large, small, -turn % 4
         click.echo(pair_line(small, large, bits, match, turn, as_json))
         pairs += 1
     click.echo(f'similar: {len(found)} photos, {checked} candidates, {pairs} pairs', err=True)

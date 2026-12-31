@@ -5,12 +5,13 @@ from PIL import ExifTags, Image, ImageOps, ImageStat
 
 
 SUFFIXES = ('.jpg', '.jpeg', '.png', '.gif', '.tif', '.tiff', '.bmp')
+FORMATS = ('JPEG', 'PNG', 'GIF', 'TIFF', 'BMP', 'WEBP')
 BITS = 128
 MIN_CONTRAST = 4
 
 
 def shrink(path, side):
-    with Image.open(path) as img:
+    with Image.open(path, formats=FORMATS) as img:
         width, height = img.size
         if img.getexif().get(ExifTags.Base.Orientation, 1) >= 5:
             width, height = height, width
