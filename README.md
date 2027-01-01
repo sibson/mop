@@ -120,6 +120,8 @@ removing its JPEG copy.
 ```
 ./store.py merge targetindex sourceindex1 sourceindex2
 ```
+The target must exist. To merge into a new index, create it first with
+`./store.py mk targetindex`.
 
 
 ## Action: Hide/Delete Files

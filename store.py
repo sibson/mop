@@ -162,6 +162,7 @@ def rm(dbpath):
 @cli.command()
 @click.argument('dbpath')
 def truncate(dbpath):
+    require_index(dbpath)
     conn = connect(dbpath, create=True)
     conn.execute('DELETE FROM files')
     conn.execute('DELETE FROM photos')
@@ -176,6 +177,7 @@ def truncate(dbpath):
               help='Only list uris starting with this literal prefix (e.g. '
                    'file:///srv/photos/incoming/laptop/)')
 def ls(dbpath, wildcard, filter_prefix):
+    require_index(dbpath)
     conn = connect(dbpath)
     if filter_prefix:
         rows = conn.execute(
@@ -193,6 +195,7 @@ def ls(dbpath, wildcard, filter_prefix):
 @cli.command()
 @click.argument('dbpath')
 def meta(dbpath):
+    require_index(dbpath)
     conn = connect(dbpath)
     for uri, path, sha1, size, extra in conn.execute(
             'SELECT uri, path, sha1, size, extra FROM files'):
@@ -206,6 +209,8 @@ def meta(dbpath):
 @click.option('--filter-prefix', default=None,
               help='Only consider source uris starting with this literal prefix')
 def missing(target, source, filter_prefix):
+    for name in (target, *source):
+        require_index(name)
     conn = connect(target)
     for srcname in source:
         conn.execute('ATTACH DATABASE ? AS src', (srcname,))
@@ -227,6 +232,8 @@ def missing(target, source, filter_prefix):
 @click.option('--filter-prefix', default=None,
               help='Only consider source uris starting with this literal prefix')
 def present(target, source, filter_prefix):
+    for name in (target, *source):
+        require_index(name)
     conn = connect(target)
     for srcname in source:
         conn.execute('ATTACH DATABASE ? AS src', (srcname,))
@@ -246,6 +253,8 @@ def present(target, source, filter_prefix):
 @click.argument('target')
 @click.argument('source', nargs=-1)
 def merge(target, source):
+    for name in (target, *source):
+        require_index(name)
     conn = connect(target, create=True)
     for srcname in source:
         conn.execute('ATTACH DATABASE ? AS src', (srcname,))
@@ -275,6 +284,7 @@ def merge(target, source):
 @cli.command()
 @click.argument('dbpath')
 def dupes(dbpath):
+    require_index(dbpath)
     conn = connect(dbpath)
     rows = conn.execute(
         "SELECT sha1, GROUP_CONCAT(uri, ' ') FROM files "
@@ -290,6 +300,7 @@ def dupes(dbpath):
 @click.option('--csv', is_flag=True, help='Output as CSV')
 def usage(dbpath, top, csv):
     """Analyze storage usage from an indexed database."""
+    require_index(dbpath)
     conn = connect(dbpath)
     folders = {}
     extensions = {}

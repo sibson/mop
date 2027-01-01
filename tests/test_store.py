@@ -141,6 +141,14 @@ class TestCliCommands:
         assert 'is not a mop index' in result.output
         assert path.exists()
 
+    @pytest.mark.parametrize('command', ['ls', 'meta', 'dupes', 'usage', 'truncate', 'missing', 'present', 'rm'])
+    def test_mistyped_index_is_an_error_and_creates_nothing(self, tmp_path, runner, command):
+        path = tmp_path / 'typo.db'
+        result = runner.invoke(cli, [command, str(path)])
+        assert result.exit_code == 1
+        assert 'is not a file' in result.output
+        assert not path.exists()
+
     def test_truncate_command(self, seed, runner):
         path = seed('trunc.db', [('u1', 's1', 'p1'), ('u2', 's2', 'p2')])
         result = runner.invoke(cli, ['truncate', path])
@@ -294,6 +302,23 @@ class TestCrossDbCommands:
         # Only the sha not present in target is reported, tagged with src name.
         assert f'{source}\tb2://bucket/absent.txt' in result.output
         assert 'present.txt' not in result.output
+
+    @pytest.mark.parametrize('command', ['missing', 'present', 'merge'])
+    def test_mistyped_source_is_an_error_and_creates_nothing(self, seed, runner, tmp_path, command):
+        target = seed('target.db', [('t1', 'sha_t', 'p')])
+        source = seed('source.db', [('s1', 'sha_s', 'p')])
+        typo = tmp_path / 'typo.db'
+        result = runner.invoke(cli, [command, target, source, str(typo)])
+        assert result.exit_code == 1
+        assert result.output == f'Error: {typo} is not a file\n'
+        assert not typo.exists()
+
+    def test_merge_mistyped_target_is_an_error_and_creates_nothing(self, seed, runner, tmp_path):
+        source = seed('source.db', [('s1', 'sha_s', 'p')])
+        typo = tmp_path / 'typo.db'
+        result = runner.invoke(cli, ['merge', str(typo), source])
+        assert result.exit_code == 1
+        assert not typo.exists()
 
     def test_missing_multiple_sources(self, seed, runner):
         target = seed('t_missing2.db', [('t1', 'have', 'p')])
