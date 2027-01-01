@@ -1,3 +1,6 @@
+import sqlite3
+from contextlib import closing
+
 import pytest
 from click.testing import CliRunner
 
@@ -120,6 +123,23 @@ class TestCliCommands:
         assert not os.path.exists(path)
         assert not os.path.exists(path + '-wal')
         assert not os.path.exists(path + '-shm')
+
+    @pytest.mark.parametrize('content', [b'precious', b''])
+    def test_rm_refuses_a_file_that_is_not_an_index(self, tmp_path, runner, content):
+        photo = tmp_path / 'photo.jpg'
+        photo.write_bytes(content)
+        result = runner.invoke(cli, ['rm', str(photo)])
+        assert result.exit_code == 1
+        assert photo.read_bytes() == content
+
+    def test_rm_refuses_another_sqlite_database(self, tmp_path, runner):
+        path = tmp_path / 'other.db'
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute('CREATE TABLE files (name TEXT)')
+        result = runner.invoke(cli, ['rm', str(path)])
+        assert result.exit_code == 1
+        assert 'is not a mop index' in result.output
+        assert path.exists()
 
     def test_truncate_command(self, seed, runner):
         path = seed('trunc.db', [('u1', 's1', 'p1'), ('u2', 's2', 'p2')])

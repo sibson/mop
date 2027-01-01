@@ -110,7 +110,7 @@ key/value store) is in [sqlite-migration-spec.md](sqlite-migration-spec.md).
 
 ## Safety model
 
-Nothing in mop deletes data outright:
+Nothing in mop deletes your files outright:
 - `local.py trash`/`dedup` move files into `<root>/.trash/`, preserving
   relative path, and append an entry to `trashed.log` — recoverable by `mv`
   back, auditable by reading the log.
@@ -132,6 +132,8 @@ Nothing in mop deletes data outright:
 - `b2.py hide` marks an object hidden (B2's own soft-delete); it does not
   permanently remove it. `--dry-run` and `--log` make a real run inspectable
   and auditable before/after the fact.
+- `store.py rm` deletes only mop indexes, which can be rebuilt. It refuses any
+  other file.
 - `store.py merge` is target-wins: a source index can only add new URIs, never
   overwrite an existing target row; a sha1 conflict on a shared URI is
   reported on stderr, not silently resolved.

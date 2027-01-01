@@ -3,6 +3,7 @@ import fnmatch
 import json
 import os
 import sqlite3
+from contextlib import closing
 
 import click
 
@@ -30,6 +31,18 @@ def dumps(obj):
 
 def loads(s):
     return json.loads(s)
+
+
+def require_index(dbpath):
+    if not os.path.isfile(dbpath):
+        raise click.ClickException(f'{dbpath} is not a file')
+    with closing(sqlite3.connect(dbpath)) as conn:
+        try:
+            columns = {row[1] for row in conn.execute('PRAGMA table_info(files)')}
+        except sqlite3.DatabaseError as e:
+            raise click.ClickException(f'{dbpath}: {e}') from e
+    if not {'uri', 'sha1', 'path'} <= columns:
+        raise click.ClickException(f'{dbpath} is not a mop index')
 
 
 def connect(dbpath, create=False):
@@ -138,6 +151,7 @@ def mk(dbpath):
 @cli.command()
 @click.argument('dbpath')
 def rm(dbpath):
+    require_index(dbpath)
     for p in (dbpath, dbpath + '-wal', dbpath + '-shm'):
         try:
             os.remove(p)
