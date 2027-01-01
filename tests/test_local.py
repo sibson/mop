@@ -250,6 +250,16 @@ class TestTrash:
         assert os.path.islink(root + '/.trash/link')
         assert os.path.exists(root + '/x.txt')
 
+    def test_symlinked_folder_in_the_trash_does_not_lead_outside(self, tmp_path, runner):
+        root = _tree(tmp_path, {'folder/f': b'f'})
+        (tmp_path / 'outside').mkdir()
+        os.mkdir(root + '/.trash')
+        os.symlink(tmp_path / 'outside', root + '/.trash/folder')
+        r = runner.invoke(local_cli, ['trash', '--root', root, 'folder/f'])
+        assert r.exit_code == 1
+        assert os.path.exists(root + '/folder/f')
+        assert not os.listdir(tmp_path / 'outside')
+
     def test_symlinked_root_accepts_either_spelling(self, tmp_path, runner):
         root = _tree(tmp_path, {'a': b'a', 'b': b'b'})
         alias = str(tmp_path / 'alias')

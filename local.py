@@ -263,10 +263,13 @@ def _resolve_under_root(root, raw, trash_dir, prune_prefix=None):
 
 
 def _trash_move(root, trash_dir, src, rel):
-    dst = os.path.join(root, trash_dir, rel)
+    dst = os.path.join(os.path.realpath(os.path.join(root, trash_dir)), rel)
+    folder = os.path.dirname(dst)
+    if os.path.realpath(folder) != folder:
+        raise OSError(f'a folder in the trash is a symlink: {folder}')
     if os.path.lexists(dst):
         raise FileExistsError(f'already in trash: {dst}')
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    os.makedirs(folder, exist_ok=True)
     shutil.move(src, dst)
     with open(os.path.join(root, trash_dir, 'trashed.log'), 'a') as fh:
         fh.write(f'{datetime.now().isoformat(timespec="seconds")}\t{rel}\n')
