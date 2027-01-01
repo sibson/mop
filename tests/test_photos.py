@@ -140,7 +140,9 @@ class TestSimilar:
         img.save(folder / 'a.png')
         img.resize((400, 300)).save(folder / 'b.png')
         index(folder, db)
-        run = lambda *args: CliRunner().invoke(local.cli, ['similar', '--dbpath', db, *args]).exit_code
+
+        def run(*args):
+            return CliRunner().invoke(local.cli, ['similar', '--dbpath', db, *args]).exit_code
         monkeypatch.setattr(local, 'network_mount', lambda p: '//nas/x' if p == str(folder) else None)
         assert run() == 1
         assert run('--allow-network') == 0

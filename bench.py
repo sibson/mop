@@ -22,6 +22,8 @@ import subprocess
 import sys
 import time
 
+import store as backend
+
 # ---------------------------------------------------------------------------
 # Constants / knobs
 # ---------------------------------------------------------------------------
@@ -56,8 +58,6 @@ TIMED_RUNS = 3
 # The store is native sqlite. The leveldb baseline lives in
 # bench/results/leveldb.json; reproduce it from a git worktree of the
 # pre-migration commit if ever needed.
-import store as backend
-
 FileMetaData = backend.FileMetaData
 
 

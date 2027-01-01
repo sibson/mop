@@ -1,14 +1,4 @@
-import os
-import sys
-
 import pytest
-
-# Make the project modules (store, local, b2, mopcli) importable without a
-# hardcoded absolute path. conftest.py lives in tests/, so the project root is
-# its parent directory.
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if PROJECT_ROOT not in sys.path:
-    sys.path.insert(0, PROJECT_ROOT)
 
 import store
 

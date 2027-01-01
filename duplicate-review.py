@@ -4,7 +4,7 @@ against content already present in a mop archive.db -- a quick visual
 sanity check on dedup's decisions before trusting them.
 
 Usage:
-    python3 duplicate-review.py ARCHIVE_DB DIRECTORY [--out FILE]
+    uv run duplicate-review.py ARCHIVE_DB DIRECTORY [--out FILE]
 
 For every file under DIRECTORY whose sha1 already exists in ARCHIVE_DB,
 the report shows the two files side by side (thumbnail, path, size).
@@ -21,14 +21,16 @@ import html
 import io
 import sqlite3
 from pathlib import Path
-from urllib.parse import unquote, urlparse
 
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".heic", ".bmp", ".tiff", ".tif", ".webp"}
+from PIL import Image, ImageOps
+
+import photos
+
 THUMB_SIZE = (240, 240)
 
 
 def uri_to_path(uri):
-    return Path(unquote(urlparse(uri).path))
+    return Path(uri.removeprefix("file://"))
 
 
 def sha1_of_file(path, chunk_size=1 << 20):
@@ -46,16 +48,10 @@ def iter_files(root):
 
 
 def make_thumb_data_uri(path):
-    if path.suffix.lower() not in IMAGE_EXTS:
-        return None
     try:
-        from PIL import Image
-    except ImportError:
-        return None
-    try:
-        with Image.open(path) as im:
-            im = im.convert("RGB")
+        with Image.open(path, formats=photos.FORMATS) as im:
             im.thumbnail(THUMB_SIZE)
+            im = ImageOps.exif_transpose(im).convert("RGB")
             buf = io.BytesIO()
             im.save(buf, format="JPEG", quality=70)
             return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()

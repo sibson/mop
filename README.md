@@ -181,4 +181,5 @@ reported on stderr.
 
 ```
 make test          # or: uv run pytest tests/ -v
+make lint
 ```

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-import sqlite3, os, json, fnmatch
+import fnmatch
+import json
+import os
+import sqlite3
 
 import click
-
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS files (

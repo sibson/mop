@@ -14,11 +14,21 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest",
+    "ruff>=0.17.8",
 ]
 
 [tool.uv]
-# plyvel links against the system leveldb (Homebrew: `brew install leveldb`).
-# Homebrew's leveldb is built -fno-rtti, so plyvel must be compiled the same way
-# or `import plyvel` fails at runtime with a missing `leveldb::Comparator`
-# typeinfo symbol. `make setup` (or `make plyvel`) rebuilds plyvel with the
-# matching flag. See the Makefile / README.
+exclude-newer = "7 days"
+
+[tool.ruff]
+line-length = 127
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+
+[tool.ruff.lint.per-file-ignores]
+"duplicate-review.py" = ["E501"]
+"tests/test_b2.py" = ["E402"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
