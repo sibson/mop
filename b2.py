@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-import sys
 from getpass import getpass
 
-from b2sdk.v1 import SqliteAccountInfo, B2Api
-from b2sdk.v1.exception import FileAlreadyHidden, FileNotPresent
 import click
-
+from b2sdk.v1 import B2Api, SqliteAccountInfo
+from b2sdk.v1.exception import FileAlreadyHidden, FileNotPresent
 
 import store
 

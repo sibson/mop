@@ -1,10 +1,11 @@
-import functools, io, statistics
+import functools
+import io
+import statistics
 from collections import defaultdict
 from pathlib import Path
 
 import pillow_heif
 from PIL import ExifTags, Image, ImageOps, ImageStat, UnidentifiedImageError
-
 
 pillow_heif.register_heif_opener()
 

@@ -4,7 +4,7 @@ import pytest
 from click.testing import CliRunner
 
 import store
-from store import FileMetaData, loads, dumps, cli
+from store import FileMetaData, cli, loads
 
 
 @pytest.fixture
@@ -193,8 +193,8 @@ class TestCliCommands:
         ])
         result = runner.invoke(cli, ['meta', path])
         assert result.exit_code == 0
-        lines = [l for l in result.output.splitlines() if l]
-        parsed = {json.loads(l)['uri']: json.loads(l) for l in lines}
+        rows = [json.loads(line) for line in result.output.splitlines()]
+        parsed = {row['uri']: row for row in rows}
         assert parsed['u1'] == {'uri': 'u1', 'path': 'p1', 'sha1': 's1'}
         assert parsed['u2'] == {'uri': 'u2', 'path': 'p2', 'sha1': 's2', 'fileName': 'f2', 'size': 42}
 

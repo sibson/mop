@@ -1,4 +1,4 @@
-.PHONY: setup test bench
+.PHONY: setup test lint bench
 
 # The index store is native sqlite (stdlib) — no system libraries to build.
 setup:
@@ -6,6 +6,9 @@ setup:
 
 test:
 	uv run pytest tests/ -v
+
+lint:
+	uv run ruff check .
 
 # Run the perf benchmark harness with default corpus sizes and record the
 # result under bench/results/<backend-label>.json. Override sizes on the CLI,

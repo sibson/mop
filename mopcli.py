@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 import click
 
+import store
 from b2 import cli as b2_cli
 from local import cli as local_cli
-import store
 
 
 @click.group()
