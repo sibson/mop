@@ -130,6 +130,7 @@ removing its JPEG copy.
 ```
 ./store.py present newbucket oldbucket | cut -f 2 | ./b2.py hide oldbucket -
 ```
+`hide` stops before hiding anything if a `b2://` URI names another bucket.
 
 
 # Development

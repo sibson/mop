@@ -141,6 +141,16 @@ def usage(bucket, folder, recursive, top, csv, max_count):
             click.echo(f'  .{ext}: {esize / 1024 / 1024 / 1024:.2f} GB')
 
 
+def read_paths(bucket, lines):
+    for line in lines:
+        path = line.strip('\n')
+        if path.startswith('b2://'):
+            named, _, path = path.removeprefix('b2://').partition('/')
+            if named != bucket:
+                raise click.ClickException(f'b2://{named}/{path} is not in {bucket}: nothing was hidden')
+        yield path
+
+
 @cli.command()
 @click.argument('bucket')
 @click.argument('paths', type=click.File('r'))
@@ -152,6 +162,7 @@ def hide(bucket, paths, dry_run, log_path):
 
     paths: newline seperated list of file paths to hide
     """
+    paths = list(read_paths(bucket, paths))
     info = SqliteAccountInfo()
     b2 = B2Api(info)
     bucket = b2.get_bucket_by_name(bucket)
@@ -164,10 +175,6 @@ def hide(bucket, paths, dry_run, log_path):
 
     try:
         for path in paths:
-            path = path.strip('\n')
-            if path.startswith('b2://'):
-                path = '/'.join(path.split('/')[3:])
-
             if dry_run:
                 print(f'{path} would hide')
                 continue

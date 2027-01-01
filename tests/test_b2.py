@@ -224,6 +224,16 @@ class TestHide:
         mock_bucket.hide_file.assert_any_call('path/a.txt')
         mock_bucket.hide_file.assert_any_call('rando/b.txt')
 
+    @pytest.mark.parametrize('options', [[], ['--dry-run']])
+    def test_hide_uri_from_another_bucket_hides_nothing(self, options):
+        mock_bucket = b2sdk_v1.B2Api.return_value.get_bucket_by_name.return_value
+        result = CliRunner().invoke(
+            b2_cli, ['hide', *options, 'my-bucket', '-'],
+            input='b2://my-bucket/a.txt\nb2://other/keep.txt\n')
+        assert result.exit_code == 1
+        assert 'b2://other/keep.txt is not in my-bucket' in result.output
+        mock_bucket.hide_file.assert_not_called()
+
     def test_hide_file_already_hidden(self):
         mock_b2 = b2sdk_v1.B2Api.return_value
         mock_bucket = mock_b2.get_bucket_by_name.return_value
