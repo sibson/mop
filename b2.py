@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from contextlib import closing
 from getpass import getpass
 
 import click
@@ -45,37 +46,29 @@ def sha1sum(folder, recursive, max_count, bucket):
 @click.option('--flat', is_flag=True)
 @click.option('--max-count', default=10000)
 def index(bucket, dbpath, folder, recursive, flat, max_count):
-    import os
-
     info = SqliteAccountInfo()
     b2 = B2Api(info)
     b2bucket = b2.get_bucket_by_name(bucket)
 
     recursive = recursive and not flat
 
-    # wipe out existing DB because it might contain files that no longer exist
-    for p in (dbpath, dbpath + '-wal', dbpath + '-shm'):
-        try:
-            os.remove(p)
-        except FileNotFoundError:
-            pass
-    conn = store.connect(dbpath, create=True)
     count = 0
     size = 0
-    for fi, dirname in b2bucket.ls(folder_to_list=folder, recursive=recursive, fetch_count=max_count):
-        uri = f'b2://{bucket}/{fi.file_name}'
+    with closing(store.connect(dbpath, create=True)) as conn, conn:
+        conn.execute('DELETE FROM files')
+        conn.execute('DELETE FROM photos')
+        for fi, dirname in b2bucket.ls(folder_to_list=folder, recursive=recursive, fetch_count=max_count):
+            uri = f'b2://{bucket}/{fi.file_name}'
 
-        # sha1 for large files isn't stored in content_sha1 but rather in file_info /shrug
-        sha = fi.content_sha1 if fi.content_sha1 != 'none' else fi.file_info['large_file_sha1']
+            # sha1 for large files isn't stored in content_sha1 but rather in file_info /shrug
+            sha = fi.content_sha1 if fi.content_sha1 != 'none' else fi.file_info['large_file_sha1']
 
-        print(f'{sha} {fi.file_name} {fi.size / 1024 / 1024:.1f}Mb')
-        md = store.FileMetaData(uri, sha, fi.file_name, fileName=fi.file_name, bucket=bucket, fileId=fi.id_, size=fi.size)
-        md.write(conn)
-        count += 1
-        size += fi.size
+            print(f'{sha} {fi.file_name} {fi.size / 1024 / 1024:.1f}Mb')
+            md = store.FileMetaData(uri, sha, fi.file_name, fileName=fi.file_name, bucket=bucket, fileId=fi.id_, size=fi.size)
+            md.write(conn)
+            count += 1
+            size += fi.size
 
-    conn.commit()
-    conn.close()
     print(f'Total {count} files, {size / 1024 / 1024}MB')
 
 

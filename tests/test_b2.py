@@ -1,4 +1,5 @@
 import sys
+from contextlib import closing
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -145,6 +146,19 @@ class TestIndex:
         uris = [r[0] for r in conn.execute('SELECT uri FROM files')]
         conn.close()
         assert uris == ['b2://my-bucket/fresh.jpg']
+
+    def test_index_keeps_the_old_index_when_the_listing_fails(self, seed):
+        def broken_listing(**kwargs):
+            yield make_file_info('fresh.jpg'), ''
+            raise ConnectionError('network down')
+
+        dbpath = seed('b2.db', [('b2://my-bucket/old.txt', 'oldsha', 'old.txt')])
+        mock_bucket = b2sdk_v1.B2Api.return_value.get_bucket_by_name.return_value
+        mock_bucket.ls.side_effect = broken_listing
+        result = CliRunner().invoke(b2_cli, ['index', '--dbpath', dbpath, 'my-bucket'])
+        assert isinstance(result.exception, ConnectionError)
+        with closing(store.connect(dbpath)) as conn:
+            assert conn.execute('SELECT uri FROM files').fetchall() == [('b2://my-bucket/old.txt',)]
 
     def test_index_large_file_sha1_fallback(self, tmp_path):
         mock_b2 = b2sdk_v1.B2Api.return_value

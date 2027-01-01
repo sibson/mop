@@ -29,6 +29,9 @@ Or use individual scripts:
 ```
 ./b2.py index --recursive --dbpath mybucket.db MyBucket
 ```
+This replaces the index with what is in the bucket now. If the listing fails,
+the old index stays as it was.
+
 ### Local filesystem
 ```
 ./local.py index --dbpath somedir.db /home/myuser/somedir
