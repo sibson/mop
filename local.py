@@ -253,7 +253,7 @@ def _resolve_under_root(root, raw, trash_dir, prune_prefix=None):
     parent, name = os.path.split(os.path.abspath(src))
     src = os.path.join(os.path.realpath(parent), name)
     rel = os.path.relpath(src, root)
-    if rel == '.' or rel.split(os.sep)[0] == '..':
+    if rel == '.' or _under(rel, os.pardir):
         return None, 'outside-root'
     if _under(rel, trash_dir):
         return None, 'already-trashed'

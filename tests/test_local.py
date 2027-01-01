@@ -403,10 +403,7 @@ class TestDedup:
         assert os.path.exists(os.path.join(root, 'incoming/old disk/a.jpg'))
 
     def test_log_written_per_move_survives_abort(self, tmp_path, runner, monkeypatch):
-        import os
         import shutil
-
-        import local
         root, db = self._indexed(tmp_path, runner, {
             '2015/a': b'a', 'incoming/old disk/a': b'a',
             '2015/b': b'b', 'incoming/old disk/b': b'b',

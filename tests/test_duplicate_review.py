@@ -17,7 +17,7 @@ def test_both_copies_are_shown(tmp_path, name):
         (tmp_path / folder).mkdir()
     photo = tmp_path / 'archive' / name
     Image.new('RGB', (64, 64)).save(photo)
-    (tmp_path / 'incoming/copy').with_suffix(photo.suffix).write_bytes(photo.read_bytes())
+    (tmp_path / 'incoming' / f'copy{photo.suffix}').write_bytes(photo.read_bytes())
     local.refresh(store.connect(str(tmp_path / 'i.db'), create=True), str(tmp_path / 'archive'))
 
     subprocess.run([sys.executable, SCRIPT, tmp_path / 'i.db', tmp_path / 'incoming', '--out', tmp_path / 'out.html'],
