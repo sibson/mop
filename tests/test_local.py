@@ -6,8 +6,8 @@ from unittest.mock import patch
 import pytest
 from click.testing import CliRunner
 
-import store
 import local
+import store
 from local import cli as local_cli
 from store import cli as store_cli
 
@@ -31,7 +31,7 @@ class TestSha1sum:
                 mock_sha1.side_effect = ['sha_a', 'sha_b']
 
                 raw_func = local_cli.commands['sha1sum'].callback
-                raw_func('/base', None)
+                raw_func('/base')
 
                 captured = capsys.readouterr()
                 assert 'sha_a: /base/a.txt' in captured.out
@@ -99,13 +99,10 @@ class TestIndex:
 
         dupes = runner.invoke(store_cli, ['dupes', dbpath])
         assert dupes.exit_code == 0
-        lines = [l for l in dupes.output.splitlines() if l]
+        lines = dupes.output.splitlines()
         assert len(lines) == 1  # exactly one duplicated sha1 group
         sha1, uris = lines[0].split('\t')
-        uri_set = set(uris.split(' '))
-        assert len(uri_set) == 2
-        assert any(u.endswith('one.txt') for u in uri_set)
-        assert any(u.endswith('two.txt') for u in uri_set)
+        assert sorted(uris.split(' ')) == [f'file://{root}/one.txt', f'file://{root}/sub/two.txt']
 
     def test_index_default_dbpath(self, tmp_path, runner):
         root = self._tree(tmp_path, {'a.txt': b'hi'})
@@ -236,6 +233,35 @@ class TestTrash:
         import os
         assert os.path.exists(os.path.join(root, '.trash/one.txt'))
         assert os.path.exists(os.path.join(root, '.trash/two.txt'))
+
+    def test_symlinked_folder_does_not_reach_outside_root(self, tmp_path, runner):
+        root = _tree(tmp_path, {'x.txt': b'x'})
+        (tmp_path / 'outside').mkdir()
+        (tmp_path / 'outside/f').write_bytes(b'f')
+        os.symlink(tmp_path / 'outside', root + '/link')
+        r = runner.invoke(local_cli, ['trash', '--root', root, 'link/f'])
+        assert 'outside-root' in r.output
+        assert (tmp_path / 'outside/f').exists()
+
+    def test_symlink_is_trashed_not_its_target(self, tmp_path, runner):
+        root = _tree(tmp_path, {'x.txt': b'x'})
+        os.symlink('x.txt', root + '/link')
+        runner.invoke(local_cli, ['trash', '--root', root, 'link'])
+        assert os.path.islink(root + '/.trash/link')
+        assert os.path.exists(root + '/x.txt')
+
+    def test_symlinked_root_accepts_either_spelling(self, tmp_path, runner):
+        root = _tree(tmp_path, {'a': b'a', 'b': b'b'})
+        alias = str(tmp_path / 'alias')
+        os.symlink(root, alias)
+        r = runner.invoke(local_cli, ['trash', '--root', alias, alias + '/a', root + '/b'])
+        assert '2 trashed' in r.output
+
+    def test_failed_move_exits_with_an_error(self, tmp_path, runner):
+        root = _tree(tmp_path, {'a': b'new', '.trash/a': b'old', 'b': b'b'})
+        r = runner.invoke(local_cli, ['trash', '--root', root, 'a', 'b'])
+        assert r.exit_code == 1
+        assert '1 trashed, 0 skipped, 1 errored' in r.output
 
     def test_prune_prefix_allows_matching_path(self, tmp_path, runner):
         root = _tree(tmp_path, {'incoming/x.txt': b'x'})
@@ -377,7 +403,10 @@ class TestDedup:
         assert os.path.exists(os.path.join(root, 'incoming/old disk/a.jpg'))
 
     def test_log_written_per_move_survives_abort(self, tmp_path, runner, monkeypatch):
-        import os, shutil, local
+        import os
+        import shutil
+
+        import local
         root, db = self._indexed(tmp_path, runner, {
             '2015/a': b'a', 'incoming/old disk/a': b'a',
             '2015/b': b'b', 'incoming/old disk/b': b'b',
@@ -494,7 +523,9 @@ class TestNetworkMounts:
         root = _tree(tmp_path, {'photos/a.txt': b'1'})
         db, remote = str(tmp_path / 'i.db'), root + '/photos'
         monkeypatch.setattr(local, 'network_mount', lambda p: '//nas/x' if p.startswith(remote) else None)
-        index = lambda *args: runner.invoke(local_cli, ['index', *args]).exit_code
+
+        def index(*args):
+            return runner.invoke(local_cli, ['index', *args]).exit_code
         assert index('--dbpath', db, remote) != 0
         assert index('--allow-network', '--dbpath', db, remote) == 0
         assert index('--allow-network', '--dbpath', remote + '/i.db', remote) != 0
@@ -589,6 +620,17 @@ class TestRefreshKeepsRows:
 
     def _uris(self, conn):
         return [u for (u,) in conn.execute('SELECT uri FROM files ORDER BY uri')]
+
+    def test_name_that_is_not_utf8_is_reported_and_the_rest_indexed(self, tmp_path, capsys):
+        root = _tree(tmp_path, {'z': b'z'})
+        try:
+            Path(os.fsdecode(os.fsencode(root) + b'/a\xff')).write_bytes(b'a')
+        except OSError:
+            pytest.skip('disk refuses names that are not UTF-8')
+        conn = store.connect(str(tmp_path / 'i.db'), create=True)
+        local.refresh(conn, root)
+        assert self._uris(conn) == [f'file://{root}/z']
+        assert '1 unreadable' in capsys.readouterr().err
 
     def test_folder_differing_only_in_case_is_left_alone(self, tmp_path):
         root = _tree(tmp_path, {'photos/a': b'a'})

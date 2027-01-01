@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 
-import json, os, hashlib, shutil, subprocess, sys
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -8,7 +13,6 @@ import click
 
 import photos
 import store
-
 
 EMPTY_SHA1 = 'da39a3ee5e6b4b0d3255bfef95601890afd80709'
 
@@ -56,8 +60,7 @@ def cli():
 
 @cli.command()
 @click.argument('path')
-@click.option('--recursive')
-def sha1sum(path, recursive):
+def sha1sum(path):
     for dirpath, dirnames, filenames in os.walk(path):
         for f in filenames:
             filename = os.path.join(dirpath, f)
@@ -90,13 +93,14 @@ def refresh(conn, path):
     def unreadable(e, where=None):
         where = where or e.filename
         errored.append(where)
-        click.echo(f'SKIP {where}: {e}', err=True)
+        click.echo(f'SKIP {click.format_filename(where)}: {e}', err=True)
 
     for dirpath, _, filenames in os.walk(path, onerror=unreadable):
         for filename in filenames:
             fpath = os.path.join(dirpath, filename)
             uri = f'file://{fpath}'
             try:
+                uri.encode()
                 st = os.stat(fpath)
                 size, mtime, sha = known.pop(uri, (None, None, None))
                 if [size, mtime] == [st.st_size, st.st_mtime_ns]:
@@ -112,7 +116,7 @@ def refresh(conn, path):
                     write_photo(conn, sha, fpath)
                     printed.add(sha)
                     fingerprinted += 1
-            except OSError as e:
+            except (OSError, UnicodeEncodeError) as e:
                 unreadable(e, fpath)
 
     # Gone means not seen in the walk. On a case-insensitive disk the old name
@@ -246,9 +250,10 @@ def _resolve_under_root(root, raw, trash_dir, prune_prefix=None):
     src = raw[len('file://'):] if raw.startswith('file://') else raw
     if not os.path.isabs(src):
         src = os.path.join(root, src)
-    src = os.path.abspath(src)
+    parent, name = os.path.split(os.path.abspath(src))
+    src = os.path.join(os.path.realpath(parent), name)
     rel = os.path.relpath(src, root)
-    if rel == '.' or rel.startswith('..') or os.path.isabs(rel):
+    if rel == '.' or rel.split(os.sep)[0] == '..':
         return None, 'outside-root'
     if _under(rel, trash_dir):
         return None, 'already-trashed'
@@ -291,7 +296,7 @@ def trash(root, prune_prefix, trash_dir, dry_run, allow_network, paths):
             --prune-prefix incoming/ -
     """
     require_local(root, allow_network)
-    root = os.path.abspath(root)
+    root = os.path.realpath(root)
     items = []
     for p in paths:
         if p == '-':
@@ -303,19 +308,29 @@ def trash(root, prune_prefix, trash_dir, dry_run, allow_network, paths):
     for raw in items:
         src, rel = _resolve_under_root(root, raw, trash_dir, prune_prefix)
         if src is None:
-            click.echo(f'SKIP {rel}: {raw}', err=True); skipped += 1; continue
+            click.echo(f'SKIP {rel}: {raw}', err=True)
+            skipped += 1
+            continue
         if not os.path.exists(src):
-            click.echo(f'SKIP missing: {rel}', err=True); skipped += 1; continue
+            click.echo(f'SKIP missing: {rel}', err=True)
+            skipped += 1
+            continue
         if dry_run:
-            click.echo(f'would trash: {rel}'); moved += 1; continue
+            click.echo(f'would trash: {rel}')
+            moved += 1
+            continue
         try:
             _trash_move(root, trash_dir, src, rel)
-            moved += 1; click.echo(f'trashed: {rel}')
+            moved += 1
+            click.echo(f'trashed: {rel}')
         except OSError as e:
-            errored += 1; click.echo(f'ERROR {rel}: {e}', err=True)
+            errored += 1
+            click.echo(f'ERROR {rel}: {e}', err=True)
 
     click.echo(f'{"dry-run: " if dry_run else ""}'
                f'{moved} trashed, {skipped} skipped, {errored} errored', err=True)
+    if errored:
+        sys.exit(1)
 
 
 def trash_dupes(conn, root, removable, survivor, apply=False, limit=0, trash_dir='.trash'):
